@@ -9,3 +9,14 @@ APP_NAME = "ReviewHub"
 # Configure the D1 binding ("DB" -> "reviewhub-db") in Cloudflare Pages Dashboard:
 # Settings -> Bindings -> Add -> D1 database binding
 # (Or add [[d1_databases]] here ONLY after creating the DB and inserting the real database_id.)
+#
+# Configure Runtime Secrets in Cloudflare Pages Dashboard:
+# Settings -> Environment variables -> Add variable -> Encrypt
+# Phase 1-2 Active / Auth Secrets:
+# - TURNSTILE_SECRET_KEY
+# - PASSWORD_PEPPER
+# - ADMIN_BOOTSTRAP_SECRET (temporary for initial bootstrap; delete after completion)
+# Planned Later-Phase Secrets (do not add values in source or wrangler.toml):
+# - BREVO_API_KEY
+# - NEXORA_AI_API_KEY
+# - XELVOR_AI_API_KEY
