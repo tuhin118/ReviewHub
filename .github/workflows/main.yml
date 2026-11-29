@@ -1,29 +1,16 @@
-
-name: ReviewHub Build Test
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
+- name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '24'
 
-      - name: Install Dependencies
+      - name: Install dependencies
         run: npm install
 
-      - name: TypeScript Check
-        run: npx tsc -b
+      - name: TypeScript typecheck
+        run: npm run typecheck
 
-      - name: Build Project
+      - name: Run unit tests
+        run: npm run test:unit
+
+      - name: Build production bundle
         run: npm run build
