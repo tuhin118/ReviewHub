@@ -1,19 +1,4 @@
-import { useState } from 'react';
-
-const BG_CANDIDATES = [
-  '/images/homepage-bg.webp',
-  '/images/homepage-bg.jpg',
-  '/images/homepage-bg.png',
-] as const;
-
 export function HomepageBackdrop() {
-  const [candidateIndex, setCandidateIndex] = useState(0);
-  const activeSrc = candidateIndex < BG_CANDIDATES.length ? BG_CANDIDATES[candidateIndex] : null;
-
-  const handleImageError = () => {
-    setCandidateIndex((prev) => prev + 1);
-  };
-
   return (
     <div className="hp-backdrop" aria-hidden="true">
       {/* Pure CSS + SVG Cyber Corridor Fallback (Matches Reference 2 Composition) */}
@@ -63,17 +48,6 @@ export function HomepageBackdrop() {
           <line x1="1320" y1="40" x2="1320" y2="760" />
         </g>
       </svg>
-
-      {/* Reference 2 Actual Background Image Layer (Automatically displayed when uploaded) */}
-      {activeSrc && (
-        <img
-          src={activeSrc}
-          alt=""
-          decoding="async"
-          className="hp-backdrop__image"
-          onError={handleImageError}
-        />
-      )}
 
       {/* Subtle Readability Vignette (Preserves Center Glow & Corridor Identity) */}
       <div className="hp-backdrop__overlay" />
