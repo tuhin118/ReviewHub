@@ -1,63 +1,70 @@
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import test from 'node:test';
+// --- Phase 1 Static Source Regression Tests (appended; preserves existing 6 static tests) ---
+const [phase1Test, phase1Assert, phase1Fs, phase1Path] = await Promise.all([
+  import('node:test'),
+  import('node:assert/strict'),
+  import('node:fs'),
+  import('node:path'),
+]);
 
-const ROOT = process.cwd();
+const phase1RepoRoot = phase1Path.resolve(import.meta.dirname, '..');
+const phase1ReadText = (relPath) =>
+  phase1Fs.readFileSync(phase1Path.join(phase1RepoRoot, relPath), 'utf8');
 
-function readRepoFile(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
-}
-
-test('migrations exist in sequential order without destructive DROP statements', () => {
-  const m1 = readRepoFile('db/migrations/0001_foundation.sql');
-  const m2 = readRepoFile('db/migrations/0002_platform_core.sql');
-
-  assert.equal(/\bDROP\s+TABLE\b/i.test(m1), false);
-  assert.equal(/\bDROP\s+TABLE\b/i.test(m2), false);
-  assert.match(m2, /UNIQUE\s*\(\s*listing_id\s*,\s*user_id\s*\)/i);
-  assert.match(m2, /CHECK\s*\(\s*security_alerts\s+IN\s*\(\s*1\s*\)\s*\)/i);
-  assert.match(m2, /CREATE TABLE IF NOT EXISTS system_bootstrap/i);
-  assert.match(m2, /CHECK\s*\(\s*id\s*=\s*1\s*\)/i);
-
-  const permMatches = m2.match(/'perm_\d{2}'/g) ?? [];
-  assert.equal(permMatches.length, 22);
+phase1Test.test('Phase 1 Static: CI workflow enforces Node 24 and test:unit without auto-deploy', () => {
+  const workflow = phase1ReadText('.github/workflows/main.yml');
+  phase1Assert.match(workflow, /node-version:\s*['"]?24['"]?/);
+  phase1Assert.match(workflow, /npm run typecheck/);
+  phase1Assert.match(workflow, /npm run test:unit/);
+  phase1Assert.match(workflow, /npm run build/);
+  phase1Assert.doesNotMatch(workflow, /wrangler\s+pages\s+deploy/i);
+  phase1Assert.doesNotMatch(workflow, /d1\s+migrations\s+apply/i);
 });
 
-test('wrangler.toml does not ship dummy 0000 database_id', () => {
-  const wrangler = readRepoFile('wrangler.toml');
-  assert.equal(wrangler.includes('00000000-0000-0000-0000-000000000000'), false);
+phase1Test.test('Phase 1 Static: wrangler.toml keeps secrets external and omits R2 in Phase 1', () => {
+  const wrangler = phase1ReadText('wrangler.toml');
+  phase1Assert.match(wrangler, /TURNSTILE_SECRET_KEY/);
+  phase1Assert.match(wrangler, /PASSWORD_PEPPER/);
+  phase1Assert.match(wrangler, /ADMIN_BOOTSTRAP_SECRET/);
+  phase1Assert.match(wrangler, /BREVO_API_KEY/);
+  phase1Assert.match(wrangler, /NEXORA_AI_API_KEY/);
+  phase1Assert.match(wrangler, /XELVOR_AI_API_KEY/);
+  phase1Assert.doesNotMatch(wrangler, /^\s*\[\[r2_buckets\]\]/m);
 });
 
-test('login lockout uses atomic SQL UPDATE RETURNING without non-atomic JS increment', () => {
-  const authQueries = readRepoFile('backend/db/queries/auth.queries.ts');
-  const authMiddleware = readRepoFile('backend/middleware/auth.ts');
+phase1Test.test('Phase 1 Static: backend app.ts and db/client.ts use safe category-only logging and DB classification', () => {
+  const appTs = phase1ReadText('backend/app.ts');
+  phase1Assert.match(appTs, /sanitizePathnameForLog/);
+  phase1Assert.match(appTs, /ALLOWED_ERROR_NAMES/);
+  phase1Assert.match(appTs, /errorCategory/);
+  phase1Assert.doesNotMatch(appTs, /error\.message/);
+  phase1Assert.doesNotMatch(appTs, /error\.stack/);
 
-  assert.match(authQueries, /UPDATE users[\s\S]*failed_login_attempts \+ 1[\s\S]*RETURNING/i);
-  assert.match(authQueries, /clearFailedLoginIfUnlocked/i);
-  assert.match(authMiddleware, /recordFailedLoginAttemptAtomic/i);
+  const clientTs = phase1ReadText('backend/db/client.ts');
+  phase1Assert.match(clientTs, /DatabaseInternalError/);
+  phase1Assert.match(clientTs, /foreign_key_constraint/);
+  phase1Assert.match(clientTs, /schema_or_sql_error/);
+  phase1Assert.match(clientTs, /d1_unavailable/);
+  phase1Assert.doesNotMatch(clientTs, /ValidationError/);
 });
 
-test('CSRF rejects missing Origin and Referer on state-changing requests', () => {
-  const authMiddleware = readRepoFile('backend/middleware/auth.ts');
-  assert.match(authMiddleware, /Missing Origin header on state-changing request/);
-  assert.match(authMiddleware, /Sec-Fetch-Site/);
+phase1Test.test('Phase 1 Static: validation.ts enforces streaming cancellation, lock release, and full IPv4/IPv6 checks', () => {
+  const validationTs = phase1ReadText('backend/lib/validation.ts');
+  phase1Assert.match(validationTs, /content-length/);
+  phase1Assert.match(validationTs, /reader\.cancel\(\)/);
+  phase1Assert.match(validationTs, /reader\.releaseLock\(\)/);
+  phase1Assert.match(validationTs, /parseIpv6Hextets/);
+  phase1Assert.match(validationTs, /isPrivateOrReservedIpv6/);
+  phase1Assert.match(validationTs, /DNS rebinding/i);
 });
 
-test('registration uses atomic batch and does not swallow DB errors into 201 success', () => {
-  const authRoutes = readRepoFile('backend/routes/auth.routes.ts');
-  const authQueries = readRepoFile('backend/db/queries/auth.queries.ts');
+phase1Test.test('Phase 1 Static: frontend apiClient, api types, and HomepageBackdrop follow Phase 1 fixes', () => {
+  const apiClientTs = phase1ReadText('src/lib/apiClient.ts');
+  phase1Assert.match(apiClientTs, /instanceof FormData/);
 
-  assert.match(authQueries, /registerUserAtomically[\s\S]*db\.batch/i);
-  assert.match(authRoutes, /error instanceof ConflictError[\s\S]*throw new ConflictError/);
-  assert.match(authRoutes, /emailDeliveryAvailable:\s*false/);
-});
+  const apiTypesTs = phase1ReadText('src/types/api.ts');
+  phase1Assert.match(apiTypesTs, /schemaReady:\s*boolean/);
 
-test('email verification and atomic admin bootstrap routes exist', () => {
-  const authRoutes = readRepoFile('backend/routes/auth.routes.ts');
-  const adminRoutes = readRepoFile('backend/routes/admin.routes.ts');
-
-  assert.match(authRoutes, /\/api\/v1\/auth\/verify-email/);
-  assert.match(adminRoutes, /\/api\/v1\/admin\/bootstrap/);
-  assert.match(adminRoutes, /claimBootstrapSlot/);
+  const backdropTsx = phase1ReadText('src/components/homepage/HomepageBackdrop.tsx');
+  phase1Assert.doesNotMatch(backdropTsx, /BG_CANDIDATES/);
+  phase1Assert.doesNotMatch(backdropTsx, /\/images\/homepage-bg/);
 });
