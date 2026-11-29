@@ -8,11 +8,12 @@ import { registerHealthRoutes } from './routes/health';
 import type { Env } from './types/env';
 
 const ALLOWED_ERROR_NAMES = new Set([
+  'AppError',
   'DatabaseError',
   'SyntaxError',
   'TypeError',
   'RangeError',
-  'URIError',
+  'UnknownError',
 ]);
 
 const ALLOWED_STATIC_SEGMENTS = new Set([
@@ -50,7 +51,7 @@ function getSafeErrorName(error: unknown): string {
   if (error instanceof Error && ALLOWED_ERROR_NAMES.has(error.name)) {
     return error.name;
   }
-  return 'UnexpectedError';
+  return 'UnknownError';
 }
 
 function getSafeErrorCategory(error: unknown): string {
