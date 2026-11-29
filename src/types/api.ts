@@ -28,5 +28,6 @@ export interface HealthCheckData {
 export interface DbHealthData {
   database: string;
   connected: boolean;
+  schemaReady: boolean;
   timestamp: string;
 }
