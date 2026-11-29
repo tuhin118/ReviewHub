@@ -1,3 +1,4 @@
+import { DatabaseInternalError } from './db/client';
 import { AppError } from './lib/errors';
 import { createRequestId, jsonError } from './lib/response';
 import { ApiRouter } from './lib/router';
@@ -5,6 +6,67 @@ import { registerAdminRoutes } from './routes/admin.routes';
 import { registerAuthRoutes } from './routes/auth.routes';
 import { registerHealthRoutes } from './routes/health';
 import type { Env } from './types/env';
+
+const ALLOWED_ERROR_NAMES = new Set([
+  'DatabaseError',
+  'SyntaxError',
+  'TypeError',
+  'RangeError',
+  'URIError',
+]);
+
+const ALLOWED_STATIC_SEGMENTS = new Set([
+  'api',
+  'v1',
+  'health',
+  'db',
+  'auth',
+  'session',
+  'login',
+  'register',
+  'verify-email',
+  'logout',
+  'admin',
+  'foundation-status',
+  'bootstrap',
+]);
+
+function sanitizePathnameForLog(rawPathname: string): string {
+  const segments = rawPathname
+    .split('/')
+    .filter((segment) => segment.length > 0)
+    .slice(0, 8);
+
+  if (segments.length === 0) {
+    return '/';
+  }
+
+  return `/${segments
+    .map((segment) => (ALLOWED_STATIC_SEGMENTS.has(segment) ? segment : ':param'))
+    .join('/')}`;
+}
+
+function getSafeErrorName(error: unknown): string {
+  if (error instanceof Error && ALLOWED_ERROR_NAMES.has(error.name)) {
+    return error.name;
+  }
+  return 'UnexpectedError';
+}
+
+function getSafeErrorCategory(error: unknown): string {
+  if (error instanceof DatabaseInternalError) {
+    return error.category;
+  }
+  return 'unexpected_runtime_error';
+}
+
+function getSafeRequestPath(request: Request): string {
+  try {
+    return sanitizePathnameForLog(new URL(request.url).pathname);
+  } catch {
+    return '/:invalid';
+  }
+}
 
 function buildRouter(): ApiRouter {
   const router = new ApiRouter();
@@ -25,6 +87,18 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     if (error instanceof AppError) {
       return jsonError(error.code, error.message, requestId, error.status);
     }
+
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        event: 'API_UNHANDLED_ERROR',
+        requestId,
+        method: request.method.toUpperCase(),
+        path: getSafeRequestPath(request),
+        errorName: getSafeErrorName(error),
+        errorCategory: getSafeErrorCategory(error),
+      }),
+    );
 
     return jsonError(
       'INTERNAL_SERVER_ERROR',
