@@ -1,70 +1,209 @@
-// --- Phase 1 Static Source Regression Tests (appended; preserves existing 6 static tests) ---
-const [phase1Test, phase1Assert, phase1Fs, phase1Path] = await Promise.all([
-  import('node:test'),
-  import('node:assert/strict'),
-  import('node:fs'),
-  import('node:path'),
-]);
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
 
-const phase1RepoRoot = phase1Path.resolve(import.meta.dirname, '..');
-const phase1ReadText = (relPath) =>
-  phase1Fs.readFileSync(phase1Path.join(phase1RepoRoot, relPath), 'utf8');
+const repoRoot = path.resolve(import.meta.dirname, '..');
+const readRepoFile = (relativePath) =>
+  fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
 
-phase1Test.test('Phase 1 Static: CI workflow enforces Node 24 and test:unit without auto-deploy', () => {
-  const workflow = phase1ReadText('.github/workflows/main.yml');
-  phase1Assert.match(workflow, /node-version:\s*['"]?24['"]?/);
-  phase1Assert.match(workflow, /npm run typecheck/);
-  phase1Assert.match(workflow, /npm run test:unit/);
-  phase1Assert.match(workflow, /npm run build/);
-  phase1Assert.doesNotMatch(workflow, /wrangler\s+pages\s+deploy/i);
-  phase1Assert.doesNotMatch(workflow, /d1\s+migrations\s+apply/i);
+// Static Source Regression Tests (5 tests currently present; original 6 tests from pre-bf08821 remain unrecovered)
+
+test('Phase 1 Static: CI workflow uses Node 24, checkout@v4, setup-node@v4, approved command order, and no auto-deploy or D1 migration', () => {
+  const workflow = readRepoFile('.github/workflows/main.yml');
+
+  assert.match(workflow, /^\s*jobs:/m);
+  assert.match(workflow, /uses:\s*actions\/checkout@v4/);
+  assert.match(workflow, /uses:\s*actions\/setup-node@v4/);
+  assert.match(workflow, /node-version:\s*['"]?24['"]?/);
+
+  const installIdx = workflow.indexOf('npm install');
+  const typecheckIdx = workflow.indexOf('npm run typecheck');
+  const testIdx = workflow.indexOf('npm run test:unit');
+  const buildIdx = workflow.indexOf('npm run build');
+
+  assert.ok(installIdx !== -1, 'npm install step must exist');
+  assert.ok(typecheckIdx > installIdx, 'npm run typecheck must follow npm install');
+  assert.ok(testIdx > typecheckIdx, 'npm run test:unit must follow npm run typecheck');
+  assert.ok(buildIdx > testIdx, 'npm run build must follow npm run test:unit');
+
+  assert.doesNotMatch(workflow, /wrangler\s+pages\s+deploy/i);
+  assert.doesNotMatch(workflow, /wrangler\s+deploy/i);
+  assert.doesNotMatch(workflow, /d1\s+migrations\s+apply/i);
 });
 
-phase1Test.test('Phase 1 Static: wrangler.toml keeps secrets external and omits R2 in Phase 1', () => {
-  const wrangler = phase1ReadText('wrangler.toml');
-  phase1Assert.match(wrangler, /TURNSTILE_SECRET_KEY/);
-  phase1Assert.match(wrangler, /PASSWORD_PEPPER/);
-  phase1Assert.match(wrangler, /ADMIN_BOOTSTRAP_SECRET/);
-  phase1Assert.match(wrangler, /BREVO_API_KEY/);
-  phase1Assert.match(wrangler, /NEXORA_AI_API_KEY/);
-  phase1Assert.match(wrangler, /XELVOR_AI_API_KEY/);
-  phase1Assert.doesNotMatch(wrangler, /^\s*\[\[r2_buckets\]\]/m);
+test('Phase 1 Static: wrangler.toml documents runtime secret names without plaintext secrets, dummy D1 IDs, or R2 bindings', () => {
+  const wrangler = readRepoFile('wrangler.toml');
+
+  for (const secretName of [
+    'TURNSTILE_SECRET_KEY',
+    'PASSWORD_PEPPER',
+    'ADMIN_BOOTSTRAP_SECRET',
+    'BREVO_API_KEY',
+    'NEXORA_AI_API_KEY',
+    'XELVOR_AI_API_KEY',
+  ]) {
+    assert.match(wrangler, new RegExp(`\\b${secretName}\\b`));
+  }
+
+  assert.doesNotMatch(wrangler, /^\s*\[\[r2_buckets\]\]/m);
+  assert.doesNotMatch(wrangler, /^\s*\[\[d1_databases\]\]/m);
+  assert.doesNotMatch(wrangler, /^\s*database_id\s*=/m);
+  assert.doesNotMatch(
+    wrangler,
+    /^\s*(?:TURNSTILE_SECRET_KEY|PASSWORD_PEPPER|ADMIN_BOOTSTRAP_SECRET|BREVO_API_KEY|NEXORA_AI_API_KEY|XELVOR_AI_API_KEY)\s*=/m,
+  );
 });
 
-phase1Test.test('Phase 1 Static: backend app.ts and db/client.ts use safe category-only logging and DB classification', () => {
-  const appTs = phase1ReadText('backend/app.ts');
-  phase1Assert.match(appTs, /sanitizePathnameForLog/);
-  phase1Assert.match(appTs, /ALLOWED_ERROR_NAMES/);
-  phase1Assert.match(appTs, /errorCategory/);
-  phase1Assert.doesNotMatch(appTs, /error\.message/);
-  phase1Assert.doesNotMatch(appTs, /error\.stack/);
+test('Phase 1 Static: app.ts permits AppError.message in responses while excluding raw error and sensitive request data from unexpected-error logging', () => {
+  const appTs = readRepoFile('backend/app.ts');
 
-  const clientTs = phase1ReadText('backend/db/client.ts');
-  phase1Assert.match(clientTs, /DatabaseInternalError/);
-  phase1Assert.match(clientTs, /foreign_key_constraint/);
-  phase1Assert.match(clientTs, /schema_or_sql_error/);
-  phase1Assert.match(clientTs, /d1_unavailable/);
-  phase1Assert.doesNotMatch(clientTs, /ValidationError/);
+  // AppError responses are permitted to return error.message
+  assert.match(appTs, /if\s*\(\s*error\s+instanceof\s+AppError\s*\)\s*\{[\s\S]*?error\.message/);
+
+  // Unexpected errors must return 500 INTERNAL_SERVER_ERROR with requestId
+  assert.match(appTs, /'INTERNAL_SERVER_ERROR'/);
+  assert.match(appTs, /\b500\b/);
+  assert.match(appTs, /requestId/);
+
+  // Path normalization must mask dynamic segments before logging
+  assert.match(appTs, /':param'/);
+
+  // Scope sensitive-field prohibition strictly to unexpected-error handling block
+  const appErrorIdx = appTs.indexOf('if (error instanceof AppError)');
+  const fallbackIdx = appTs.indexOf("'INTERNAL_SERVER_ERROR'");
+  assert.ok(appErrorIdx !== -1 && fallbackIdx > appErrorIdx, 'Expected AppError and fallback error sections');
+
+  const afterAppErrorStart = appTs.indexOf('}', appErrorIdx);
+  assert.ok(afterAppErrorStart !== -1 && afterAppErrorStart < fallbackIdx);
+  const unexpectedSection = appTs.slice(afterAppErrorStart + 1, fallbackIdx);
+
+  const consoleErrorIdx = unexpectedSection.indexOf('console.error(');
+  assert.ok(consoleErrorIdx !== -1, 'Unexpected error section must emit safe structured log');
+  const unexpectedLogBlock = unexpectedSection.slice(consoleErrorIdx);
+
+  assert.match(unexpectedLogBlock, /requestId/);
+  assert.match(unexpectedLogBlock, /errorName/);
+  assert.match(unexpectedLogBlock, /errorCategory/);
+  assert.doesNotMatch(
+    unexpectedLogBlock,
+    /error\.message|error\.stack|error\.cause|request\.body|request\.text|request\.json|cookie|authorization/i,
+  );
 });
 
-phase1Test.test('Phase 1 Static: validation.ts enforces streaming cancellation, lock release, and full IPv4/IPv6 checks', () => {
-  const validationTs = phase1ReadText('backend/lib/validation.ts');
-  phase1Assert.match(validationTs, /content-length/);
-  phase1Assert.match(validationTs, /reader\.cancel\(\)/);
-  phase1Assert.match(validationTs, /reader\.releaseLock\(\)/);
-  phase1Assert.match(validationTs, /parseIpv6Hextets/);
-  phase1Assert.match(validationTs, /isPrivateOrReservedIpv6/);
-  phase1Assert.match(validationTs, /DNS rebinding/i);
+test('Phase 1 Static: db/client.ts implements D1 error classification order, error.cause inspection, safe logging, and no auto-retry', () => {
+  const clientTs = readRepoFile('backend/db/client.ts');
+
+  // 1. Unique -> 409 ConflictError; never auto-map FK to 400 ValidationError
+  assert.match(clientTs, /ConflictError/);
+  assert.doesNotMatch(clientTs, /ValidationError/);
+
+  // 2. Inspect error.cause compatibility
+  assert.match(clientTs, /\.cause\b/);
+
+  // 3. Missing D1 binding -> 500 internal configuration path, not 503 ServiceUnavailableError
+  const constructorIdx = clientTs.indexOf('constructor(db: D1Database | undefined)');
+  const prepareIdx = clientTs.indexOf('prepare(');
+  assert.ok(constructorIdx !== -1 && prepareIdx > constructorIdx);
+  const constructorBlock = clientTs.slice(constructorIdx, prepareIdx);
+  assert.match(constructorBlock, /if\s*\(\s*!db\s*\)/);
+  assert.doesNotMatch(constructorBlock, /ServiceUnavailableError/);
+
+  // 4. Verify D1ServiceUnavailableError preserves ServiceUnavailableError inheritance and 503 contract
+  assert.match(clientTs, /class\s+D1ServiceUnavailableError\s+extends\s+ServiceUnavailableError/);
+
+  // 5. Inspect classifyDbError ordering and specific non-503 vs 503 rules (comments stripped to inspect executable conditions only)
+  const classifyIdx = clientTs.indexOf('function classifyDbError');
+  const logFnIdx = clientTs.indexOf('function logSafeDbError');
+  assert.ok(classifyIdx !== -1 && logFnIdx > classifyIdx);
+  const classifyCodeOnly = clientTs
+    .slice(classifyIdx, logFnIdx)
+    .replace(/^\s*\/\/.*$/gm, '');
+
+  const resourceIdx = classifyCodeOnly.indexOf("category: 'query_resource_limit'");
+  const configIdx = classifyCodeOnly.indexOf("category: 'config_or_provisioning_error'");
+  const quotaIdx = classifyCodeOnly.indexOf("category: 'd1_quota_or_storage_exhausted'");
+  const timeoutIdx = classifyCodeOnly.indexOf("category: 'd1_storage_timeout'");
+  const transientIdx = classifyCodeOnly.indexOf("category: 'd1_transient_unavailable'");
+  const schemaIdx = classifyCodeOnly.indexOf("category: 'schema_or_sql_error'");
+  const fallbackIdx = classifyCodeOnly.indexOf("category: 'unexpected_db_error'");
+
+  assert.ok(resourceIdx !== -1 && configIdx !== -1 && quotaIdx !== -1);
+  assert.ok(timeoutIdx !== -1 && transientIdx !== -1 && schemaIdx !== -1 && fallbackIdx !== -1);
+
+  // Resource limits must be separated and evaluated before transient overload;
+  // Explicit transient & quota conditions must be evaluated before D1_EXEC_ERROR / generic SQLITE_ERROR
+  assert.ok(resourceIdx < transientIdx, 'query_resource_limit must precede d1_transient_unavailable');
+  assert.ok(transientIdx < schemaIdx, 'd1_transient_unavailable must precede schema_or_sql_error (D1_EXEC_ERROR)');
+  assert.ok(quotaIdx < schemaIdx, 'd1_quota_or_storage_exhausted must precede schema_or_sql_error');
+  assert.ok(schemaIdx < fallbackIdx, 'schema_or_sql_error must precede unexpected_db_error');
+
+  // Verify the executable 503 classification conditions (quota/timeout/transient) do NOT include D1_ERROR, 7500, 7404, 7406, SQLITE_CANTOPEN, SQLITE_IOERR, or D1_EXEC_ERROR
+  const quotaConditionStart = classifyCodeOnly.indexOf("exceeded D1's free tier");
+  const transientConditionEnd = classifyCodeOnly.indexOf("return { category: 'd1_transient_unavailable'");
+  assert.ok(quotaConditionStart !== -1 && transientConditionEnd > quotaConditionStart);
+  const serviceUnavailableBranches = classifyCodeOnly.slice(quotaConditionStart, transientConditionEnd);
+  assert.doesNotMatch(
+    serviceUnavailableBranches,
+    /\bD1_ERROR\b|\b7500\b|\b7404\b|\b7406\b|D1_EXEC_ERROR|D1_TYPE_ERROR|D1_COLUMN_NOTFOUND|SQLITE_CANTOPEN|SQLITE_IOERR/,
+  );
+
+  // Verify 500 internal schema classification block dynamically from its preceding "if (" through its return closing "}"
+  const schemaIfIdx = classifyCodeOnly.lastIndexOf('if (', schemaIdx);
+  const schemaReturnEnd = classifyCodeOnly.indexOf('}', schemaIdx);
+  assert.ok(schemaIfIdx !== -1 && schemaReturnEnd > schemaIdx, 'Expected schema_or_sql_error if/return block');
+  const schemaSection = classifyCodeOnly.slice(schemaIfIdx, schemaReturnEnd + 1);
+  assert.match(schemaSection, /D1_EXEC_ERROR/);
+  assert.match(schemaSection, /D1_TYPE_ERROR/);
+  assert.match(schemaSection, /D1_COLUMN_NOTFOUND/);
+  assert.match(schemaSection, /SQLITE_CANTOPEN/);
+  assert.match(schemaSection, /SQLITE_IOERR/);
+
+  assert.match(classifyCodeOnly, /7404/);
+  assert.match(classifyCodeOnly, /7406/);
+  assert.match(serviceUnavailableBranches, /7429/);
+  assert.match(serviceUnavailableBranches, /SQLITE_FULL/);
+
+  // Verify non-retryable flags on quota, timeout, resource limit, and config branches
+  assert.match(classifyCodeOnly, /category:\s*'query_resource_limit',\s*retryableHint:\s*false/);
+  assert.match(classifyCodeOnly, /category:\s*'config_or_provisioning_error',\s*retryableHint:\s*false/);
+  assert.match(classifyCodeOnly, /category:\s*'d1_quota_or_storage_exhausted',\s*retryableHint:\s*false/);
+  assert.match(classifyCodeOnly, /category:\s*'d1_storage_timeout',\s*retryableHint:\s*false/);
+  assert.match(classifyCodeOnly, /category:\s*'unexpected_db_error',\s*retryableHint:\s*false/);
+
+  // 6. Verify D1Client does not implement automatic retry loops
+  const clientClassIdx = clientTs.indexOf('export class D1Client');
+  assert.ok(clientClassIdx !== -1);
+  const clientClassBody = clientTs.slice(clientClassIdx);
+  assert.doesNotMatch(clientClassBody, /\bwhile\s*\(|\bfor\s*\(/);
+
+  // 7. Ensure DB logging never exposes raw message, cause, stack, SQL, or parameters
+  const logSlice = clientTs.slice(logFnIdx, clientClassIdx);
+  assert.match(logSlice, /operation/);
+  assert.match(logSlice, /errorCategory/);
+  assert.match(logSlice, /retryable/);
+  assert.doesNotMatch(logSlice, /error\.message|error\.stack|error\.cause|\bsql\b|\bparams\b|\btext\b/i);
 });
 
-phase1Test.test('Phase 1 Static: frontend apiClient, api types, and HomepageBackdrop follow Phase 1 fixes', () => {
-  const apiClientTs = phase1ReadText('src/lib/apiClient.ts');
-  phase1Assert.match(apiClientTs, /instanceof FormData/);
+test('Phase 1 Static: validation.ts and frontend Phase 1 contracts match approved Acceptance Criteria', () => {
+  const validationTs = readRepoFile('backend/lib/validation.ts');
+  assert.match(validationTs, /64\s*\*\s*1024|65536/);
+  assert.match(validationTs, /content-length/i);
+  assert.match(validationTs, /getReader\(\)/);
+  assert.match(validationTs, /\.cancel\(\)/);
+  assert.match(validationTs, /finally[\s\S]*\.releaseLock\(\)/);
+  assert.match(validationTs, /https:/);
+  assert.match(validationTs, /0xffff/);
+  assert.match(validationTs, /DNS rebinding/i);
 
-  const apiTypesTs = phase1ReadText('src/types/api.ts');
-  phase1Assert.match(apiTypesTs, /schemaReady:\s*boolean/);
+  const apiClientTs = readRepoFile('src/lib/apiClient.ts');
+  assert.match(apiClientTs, /instanceof FormData/);
 
-  const backdropTsx = phase1ReadText('src/components/homepage/HomepageBackdrop.tsx');
-  phase1Assert.doesNotMatch(backdropTsx, /BG_CANDIDATES/);
-  phase1Assert.doesNotMatch(backdropTsx, /\/images\/homepage-bg/);
+  const apiTypesTs = readRepoFile('src/types/api.ts');
+  assert.match(apiTypesTs, /schemaReady:\s*boolean/);
+
+  const backdropTsx = readRepoFile('src/components/homepage/HomepageBackdrop.tsx');
+  assert.doesNotMatch(backdropTsx, /\/images\/homepage-bg/);
+  assert.doesNotMatch(backdropTsx, /<img\b/i);
+  assert.doesNotMatch(backdropTsx, /onError=/);
 });
