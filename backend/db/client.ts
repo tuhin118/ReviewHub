@@ -6,56 +6,161 @@ export type DbErrorCategory =
   | 'unique_constraint'
   | 'foreign_key_constraint'
   | 'schema_or_sql_error'
-  | 'd1_unavailable'
+  | 'query_resource_limit'
+  | 'config_or_provisioning_error'
+  | 'd1_quota_or_storage_exhausted'
+  | 'd1_storage_timeout'
+  | 'd1_transient_unavailable'
   | 'unexpected_db_error';
 
 export class DatabaseInternalError extends Error {
   readonly category: DbErrorCategory;
+  readonly retryable: boolean;
 
-  constructor(category: DbErrorCategory, message = 'Database operation failed') {
+  constructor(
+    category: DbErrorCategory,
+    message = 'Database operation failed',
+    retryable = false,
+  ) {
     super(message);
     this.name = 'DatabaseError';
     this.category = category;
+    this.retryable = retryable;
   }
 }
 
-function getRawErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+export class D1ServiceUnavailableError extends ServiceUnavailableError {
+  readonly category: DbErrorCategory;
+  readonly retryable: boolean;
+
+  constructor(
+    category: DbErrorCategory,
+    message = 'Database service temporarily unavailable',
+    retryable = false,
+  ) {
+    super(message);
+    this.category = category;
+    this.retryable = retryable;
+  }
 }
 
-function classifyDbError(error: unknown): DbErrorCategory {
-  const message = getRawErrorMessage(error);
+function extractCauseText(cause: unknown, depth = 0): string {
+  if (depth > 2 || cause === null || cause === undefined) {
+    return '';
+  }
+  if (cause instanceof Error) {
+    const nested = extractCauseText((cause as { cause?: unknown }).cause, depth + 1);
+    return nested ? `${cause.message} ${nested}` : cause.message;
+  }
+  if (typeof cause === 'string') {
+    return cause;
+  }
+  return '';
+}
 
-  if (/UNIQUE constraint failed|SQLITE_CONSTRAINT_UNIQUE|SQLITE_CONSTRAINT_PRIMARYKEY/i.test(message)) {
-    return 'unique_constraint';
+function getRawErrorText(error: unknown): string {
+  if (!(error instanceof Error)) {
+    return String(error);
   }
-  if (/FOREIGN KEY constraint failed|SQLITE_CONSTRAINT_FOREIGNKEY/i.test(message)) {
-    return 'foreign_key_constraint';
+  const causeText = extractCauseText((error as { cause?: unknown }).cause);
+  return causeText ? `${error.message} ${causeText}` : error.message;
+}
+
+/**
+ * Advisory heuristic only for caller retry hints on read queries.
+ * Does NOT constitute SQL safety, isolation, or idempotency verification.
+ */
+function hasAdvisoryReadOnlyRetryHint(sql: string): boolean {
+  return (
+    /^\s*(?:SELECT|WITH)\b/i.test(sql) &&
+    !/\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP)\b/i.test(sql)
+  );
+}
+
+function classifyDbError(error: unknown): {
+  category: DbErrorCategory;
+  retryableHint: boolean;
+} {
+  const text = getRawErrorText(error);
+
+  // 1. Unique / Primary Key violations -> 409 ConflictError
+  if (/UNIQUE constraint failed|SQLITE_CONSTRAINT_UNIQUE|SQLITE_CONSTRAINT_PRIMARYKEY/i.test(text)) {
+    return { category: 'unique_constraint', retryableHint: false };
   }
+
+  // 2. Foreign Key violations -> 500 internal error unless mapped by a context-aware caller
+  if (/FOREIGN KEY constraint failed|SQLITE_CONSTRAINT_FOREIGNKEY/i.test(text)) {
+    return { category: 'foreign_key_constraint', retryableHint: false };
+  }
+
+  // 3. Query resource limits & max response size -> 500, non-retryable
+  // Kept separate from and checked before transient queue overload ("D1 DB is overloaded... 10 second window")
   if (
-    /NOT NULL constraint failed|CHECK constraint failed|SQLITE_CONSTRAINT_NOTNULL|SQLITE_CONSTRAINT_CHECK|no such table|no such column|SQLITE_ERROR|syntax error/i.test(
-      message,
+    /exceeded the maximum response size limit|isolate exceeded its memory limit|exceeded its CPU time limit|Too many resources consumed within a 10 second window/i.test(
+      text,
     )
   ) {
-    return 'schema_or_sql_error';
+    return { category: 'query_resource_limit', retryableHint: false };
   }
+
+  // 4. Provisioning / binding / database-not-found errors (7404, 7406) -> 500, non-retryable
   if (
-    /D1_ERROR|D1_TIMEOUT|SQLITE_BUSY|SQLITE_IOERR|SQLITE_FULL|temporarily unavailable|timed out|timeout|network|overload|quota/i.test(
-      message,
+    /Database not found|maximum number of databases|(?:D1|code|error)[\s:=]+7404\b|\b7404\b[\s:-]*(?:database|not found)|(?:D1|code|error)[\s:=]+7406\b|\b7406\b[\s:-]*(?:limit|database)/i.test(
+      text,
     )
   ) {
-    return 'd1_unavailable';
+    return { category: 'config_or_provisioning_error', retryableHint: false };
   }
-  return 'unexpected_db_error';
+
+  // 5. Daily quota & storage capacity exhaustion (incl. SQLITE_FULL) -> 503, non-retryable
+  if (
+    /exceeded D1's free tier daily row read limit|exceeded D1's free tier daily row write limit|reached its daily D1 Free tier row read limit|reached its daily D1 Free tier row write limit|exceeded D1's maximum account storage limit|Exceeded maximum DB size|SQLITE_FULL/i.test(
+      text,
+    )
+  ) {
+    return { category: 'd1_quota_or_storage_exhausted', retryableHint: false };
+  }
+
+  // 6. Storage operation timeout -> 503, non-retryable
+  if (/D1 DB storage operation exceeded timeout/i.test(text)) {
+    return { category: 'd1_storage_timeout', retryableHint: false };
+  }
+
+  // 7. Explicit transient network, code/storage reset, queue overload (7429), or lock contention -> 503
+  // Checked before D1_EXEC_ERROR / generic SQLITE_ERROR so wrapped transient errors are not misclassified
+  if (
+    /Network connection lost|Replica disconnected from primary|Cannot resolve D1 DB|D1 DB reset because its code was updated|Internal error while starting up D1 DB storage|Internal error in D1 DB storage|D1 DB is overloaded|Requests queued for too long|Too many requests queued|DB overloaded|(?:D1|code|error)[\s:=]+7429\b|\b7429\b[\s:-]*(?:DB overloaded|overload)|SQLITE_BUSY|SQLITE_LOCKED/i.test(
+      text,
+    )
+  ) {
+    return { category: 'd1_transient_unavailable', retryableHint: true };
+  }
+
+  // 8. SQL, schema, type, file-open, IO, or non-unique constraint errors -> 500, non-retryable
+  if (
+    /D1_EXEC_ERROR|D1_TYPE_ERROR|D1_COLUMN_NOTFOUND|No SQL statements detected|NOT NULL constraint failed|CHECK constraint failed|SQLITE_CONSTRAINT_NOTNULL|SQLITE_CONSTRAINT_CHECK|SQLITE_CONSTRAINT|no such table|no such column|has no column|ambiguous column|datatype mismatch|too many SQL variables|string or blob too big|cannot start a transaction|cannot rollback|incomplete input|syntax error|SQLITE_ERROR|SQLITE_MISMATCH|SQLITE_RANGE|SQLITE_TOOBIG|SQLITE_SCHEMA|SQLITE_MISUSE|SQLITE_ABORT|SQLITE_AUTH|SQLITE_CANTOPEN|SQLITE_CORRUPT|SQLITE_NOTADB|SQLITE_IOERR/i.test(
+      text,
+    )
+  ) {
+    return { category: 'schema_or_sql_error', retryableHint: false };
+  }
+
+  // 9. Generic D1_ERROR, 7500 without explicit transient signal, or unknown failures -> 500 internal error
+  return { category: 'unexpected_db_error', retryableHint: false };
 }
 
-function logSafeDbError(operation: string, errorCategory: DbErrorCategory): void {
+function logSafeDbError(
+  operation: string,
+  errorCategory: DbErrorCategory,
+  retryable: boolean,
+): void {
   console.error(
     JSON.stringify({
       level: 'error',
       event: 'D1_OPERATION_FAILED',
       operation,
       errorCategory,
+      retryable,
     }),
   );
 }
@@ -65,8 +170,12 @@ export class D1Client {
 
   constructor(db: D1Database | undefined) {
     if (!db) {
-      logSafeDbError('constructor', 'd1_unavailable');
-      throw new ServiceUnavailableError('D1 database binding is not configured');
+      logSafeDbError('constructor', 'config_or_provisioning_error', false);
+      throw new DatabaseInternalError(
+        'config_or_provisioning_error',
+        'D1 database binding is not configured',
+        false,
+      );
     }
     this.db = db;
   }
@@ -75,20 +184,35 @@ export class D1Client {
     return this.db.prepare(sql).bind(...params);
   }
 
-  private mapDatabaseError(operation: string, error: unknown): Error {
-    const category = classifyDbError(error);
+  private mapDatabaseError(
+    operation: string,
+    error: unknown,
+    allowAdvisoryReadRetryHint: boolean,
+  ): Error {
+    const { category, retryableHint } = classifyDbError(error);
 
     if (category === 'unique_constraint') {
       return new ConflictError('A conflicting record already exists');
     }
 
-    logSafeDbError(operation, category);
+    // Advisory retry hint only; no automatic retry is performed here
+    const retryable = allowAdvisoryReadRetryHint && retryableHint;
 
-    if (category === 'd1_unavailable') {
-      return new ServiceUnavailableError('Database service temporarily unavailable');
+    logSafeDbError(operation, category, retryable);
+
+    if (
+      category === 'd1_transient_unavailable' ||
+      category === 'd1_quota_or_storage_exhausted' ||
+      category === 'd1_storage_timeout'
+    ) {
+      return new D1ServiceUnavailableError(
+        category,
+        'Database service temporarily unavailable',
+        retryable,
+      );
     }
 
-    return new DatabaseInternalError(category);
+    return new DatabaseInternalError(category, 'Database operation failed', false);
   }
 
   async queryFirst<T>(sql: string, params: readonly SqlParam[] = []): Promise<T | null> {
@@ -97,7 +221,7 @@ export class D1Client {
       const result = await statement.first<T>();
       return result ?? null;
     } catch (error) {
-      throw this.mapDatabaseError('queryFirst', error);
+      throw this.mapDatabaseError('queryFirst', error, hasAdvisoryReadOnlyRetryHint(sql));
     }
   }
 
@@ -107,7 +231,7 @@ export class D1Client {
       const result = await statement.all<T>();
       return result.results ?? [];
     } catch (error) {
-      throw this.mapDatabaseError('queryAll', error);
+      throw this.mapDatabaseError('queryAll', error, hasAdvisoryReadOnlyRetryHint(sql));
     }
   }
 
@@ -116,7 +240,7 @@ export class D1Client {
       const statement = this.prepare(sql, params);
       return await statement.run();
     } catch (error) {
-      throw this.mapDatabaseError('execute', error);
+      throw this.mapDatabaseError('execute', error, false);
     }
   }
 
@@ -124,7 +248,7 @@ export class D1Client {
     try {
       return await this.db.batch([...statements]);
     } catch (error) {
-      throw this.mapDatabaseError('batch', error);
+      throw this.mapDatabaseError('batch', error, false);
     }
   }
 
