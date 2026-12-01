@@ -7,7 +7,6 @@ import {
   ADMIN_BACKUPS,
   ADMIN_BANS,
   ADMIN_CATEGORIES,
-  ADMIN_DASHBOARD_KPI,
   ADMIN_EMAIL_DOMAINS,
   ADMIN_MODULES,
   ADMIN_NOTIFICATIONS,
@@ -23,6 +22,7 @@ import {
   ADMIN_WEEKLY_ACTIVITY,
   type AdminModuleId,
 } from '../../data/adminDemoData';
+import type { AdminFoundationStatusState } from '../../pages/AdminCommandCenterPage';
 import {
   AdminEmptyState,
   AdminGlassPanel,
@@ -34,14 +34,28 @@ import {
 interface AdminModuleWorkspaceProps {
   activeModule: AdminModuleId;
   globalSearch: string;
+  foundationState: AdminFoundationStatusState;
+  onRetryFoundationStatus: () => void;
   onGlobalSearchChange: (value: string) => void;
   onSelectModule: (moduleId: AdminModuleId) => void;
   onPreviewAction: (actionLabel: string) => void;
 }
 
+const LOADING_KPI_LABELS = [
+  'Total Users',
+  'Categories',
+  'Total Listings',
+  'Total Reviews',
+  'Open Support Tickets',
+  'Active Bans',
+  'Seeded Admin Permissions',
+] as const;
+
 export function AdminModuleWorkspace({
   activeModule,
   globalSearch,
+  foundationState,
+  onRetryFoundationStatus,
   onGlobalSearchChange,
   onSelectModule,
   onPreviewAction,
@@ -255,24 +269,140 @@ export function AdminModuleWorkspace({
 
       {activeModule === 'dashboard' && (
         <>
-          <div className="adm-kpi-grid">
-            {ADMIN_DASHBOARD_KPI.map((kpi) => (
-              <AdminStatTile
-                key={kpi.id}
-                label={kpi.label}
-                value={kpi.value}
-                delta={kpi.delta}
-                tone={kpi.tone}
-                hint={kpi.hint}
-              />
-            ))}
-          </div>
+          <AdminGlassPanel
+            title="Live Platform KPIs"
+            subtitle="Source: GET /api/v1/admin/foundation-status"
+            badge={
+              foundationState.status === 'success'
+                ? 'LIVE D1 DATA'
+                : foundationState.status === 'loading'
+                  ? 'LOADING'
+                  : 'API ERROR'
+            }
+            actions={
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={foundationState.status === 'loading'}
+                onClick={onRetryFoundationStatus}
+              >
+                {foundationState.status === 'loading' ? 'Loading...' : 'Refresh Live Data'}
+              </button>
+            }
+          >
+            {foundationState.status === 'loading' && (
+              <div role="status" aria-live="polite">
+                <p className="adm-note" style={{ marginBottom: '0.75rem' }}>
+                  Fetching live platform counts from /api/v1/admin/foundation-status...
+                </p>
+                <div className="adm-kpi-grid">
+                  {LOADING_KPI_LABELS.map((label) => (
+                    <AdminStatTile
+                      key={label}
+                      label={label}
+                      value="—"
+                      delta="LOADING"
+                      tone="info"
+                      hint="Awaiting backend response"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {foundationState.status === 'error' && (
+              <div className="adm-empty" role="alert">
+                <AdminStatusBadge
+                  tone="danger"
+                  label={
+                    foundationState.httpStatus > 0
+                      ? `HTTP ${foundationState.httpStatus} • ${foundationState.code}`
+                      : foundationState.code
+                  }
+                />
+                <p className="adm-empty__title">{foundationState.message}</p>
+                <p className="adm-empty__desc">
+                  {(foundationState.httpStatus === 401 || foundationState.httpStatus === 403)
+                    ? 'Backend permission enforcement requires an authenticated administrator session with module.dashboard permission.'
+                    : 'Live counts could not be loaded from the backend API.'}
+                  {foundationState.requestId ? ` (Request ID: ${foundationState.requestId})` : ''}
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={onRetryFoundationStatus}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {foundationState.status === 'success' && (
+              <>
+                <div className="adm-kpi-grid">
+                  <AdminStatTile
+                    label="Total Users"
+                    value={foundationState.data.counts.users.toLocaleString()}
+                    delta="LIVE D1"
+                    tone="ok"
+                    hint="Table: users"
+                  />
+                  <AdminStatTile
+                    label="Categories"
+                    value={foundationState.data.counts.categories.toLocaleString()}
+                    delta="LIVE D1"
+                    tone="ok"
+                    hint="Table: categories"
+                  />
+                  <AdminStatTile
+                    label="Total Listings"
+                    value={foundationState.data.counts.listings.toLocaleString()}
+                    delta="LIVE D1"
+                    tone="ok"
+                    hint="Table: listings"
+                  />
+                  <AdminStatTile
+                    label="Total Reviews"
+                    value={foundationState.data.counts.reviews.toLocaleString()}
+                    delta="LIVE D1"
+                    tone="ok"
+                    hint="Table: reviews"
+                  />
+                  <AdminStatTile
+                    label="Open Support Tickets"
+                    value={foundationState.data.counts.openTickets.toLocaleString()}
+                    delta="LIVE D1"
+                    tone={foundationState.data.counts.openTickets > 0 ? 'warn' : 'ok'}
+                    hint="Status: Open / InProgress"
+                  />
+                  <AdminStatTile
+                    label="Active Bans"
+                    value={foundationState.data.counts.activeBans.toLocaleString()}
+                    delta="LIVE D1"
+                    tone={foundationState.data.counts.activeBans > 0 ? 'danger' : 'ok'}
+                    hint="user_bans (revoked_at IS NULL)"
+                  />
+                  <AdminStatTile
+                    label="Seeded Admin Permissions"
+                    value={foundationState.data.counts.permissionsSeeded.toLocaleString()}
+                    delta="LIVE D1"
+                    tone="info"
+                    hint="Table: admin_permissions"
+                  />
+                </div>
+                <p className="adm-note" style={{ marginTop: '0.75rem' }}>
+                  Verified Admin ID: {foundationState.data.adminId} • Backend Modules Returned:{' '}
+                  {foundationState.data.modules.length} • Request ID: {foundationState.requestId}
+                </p>
+              </>
+            )}
+          </AdminGlassPanel>
 
           <div className="adm-grid-2">
             <AdminGlassPanel
-              title="Activity Overview (7-Day Demo)"
-              subtitle="Sample daily reviews vs moderated approvals"
-              badge="STATIC DEMO CHART"
+              title="Activity Overview (Static Demo)"
+              subtitle="Sample daily reviews vs moderated approvals (Backend analytics pending)"
+              badge="STATIC DEMO DATA"
             >
               <div className="adm-chart" role="img" aria-label="7-day demo review and approval activity">
                 {ADMIN_WEEKLY_ACTIVITY.map((point) => (
@@ -304,9 +434,9 @@ export function AdminModuleWorkspace({
             </AdminGlassPanel>
 
             <AdminGlassPanel
-              title="Free-Tier Quota & Health (Placeholder)"
+              title="Free-Tier Quota & Health (Static Demo)"
               subtitle="Backend monitoring connects in Phase 12"
-              badge="UNVERIFIED DEMO"
+              badge="STATIC DEMO DATA"
             >
               <div className="adm-meter-list">
                 <div className="adm-meter-item">
@@ -342,8 +472,9 @@ export function AdminModuleWorkspace({
 
           <div className="adm-grid-2">
             <AdminGlassPanel
-              title="Pending Approvals"
-              subtitle="Items waiting moderation before public visibility"
+              title="Pending Approvals (Static Demo)"
+              subtitle="Sample queue preview (Approval API pending)"
+              badge="STATIC DEMO DATA"
               actions={
                 <button
                   type="button"
@@ -388,8 +519,9 @@ export function AdminModuleWorkspace({
             </AdminGlassPanel>
 
             <AdminGlassPanel
-              title="Recent Admin Activity"
-              subtitle="Sample audit timeline (UI preview only)"
+              title="Recent Admin Activity (Static Demo)"
+              subtitle="Sample audit timeline (Audit API pending)"
+              badge="STATIC DEMO DATA"
               actions={
                 <button
                   type="button"
