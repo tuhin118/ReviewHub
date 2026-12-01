@@ -31,3 +31,26 @@ export interface DbHealthData {
   schemaReady: boolean;
   timestamp: string;
 }
+
+export interface AdminFoundationCounts {
+  users: number;
+  categories: number;
+  listings: number;
+  reviews: number;
+  openTickets: number;
+  activeBans: number;
+  permissionsSeeded: number;
+}
+
+export interface AdminModuleReadiness {
+  id: number;
+  key: string;
+  permission: string;
+  status: string;
+}
+
+export interface AdminFoundationStatusData {
+  adminId: string;
+  counts: AdminFoundationCounts;
+  modules: AdminModuleReadiness[];
+}
