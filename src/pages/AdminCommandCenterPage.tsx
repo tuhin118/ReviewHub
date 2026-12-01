@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { AdminModuleWorkspace } from '../components/admin/AdminModuleWorkspace';
 import { AdminStatusBadge } from '../components/admin/AdminShellPrimitives';
@@ -8,6 +8,23 @@ import {
   ADMIN_NOTIFICATIONS,
   type AdminModuleId,
 } from '../data/adminDemoData';
+import { ApiClientError, apiRequest } from '../lib/apiClient';
+import type { AdminFoundationStatusData } from '../types/api';
+
+export type AdminFoundationStatusState =
+  | { status: 'loading' }
+  | {
+      status: 'error';
+      code: string;
+      httpStatus: number;
+      message: string;
+      requestId?: string;
+    }
+  | {
+      status: 'success';
+      data: AdminFoundationStatusData;
+      requestId: string;
+    };
 
 function MenuIcon() {
   return (
@@ -55,12 +72,65 @@ export default function AdminCommandCenterPage() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [foundationState, setFoundationState] = useState<AdminFoundationStatusState>({
+    status: 'loading',
+  });
 
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+  const fetchRequestSeqRef = useRef(0);
 
   const activeMeta =
     ADMIN_MODULES.find((mod) => mod.id === activeModule) ?? ADMIN_MODULES[0];
+
+  const loadFoundationStatus = useCallback(async () => {
+    const requestSeq = fetchRequestSeqRef.current + 1;
+    fetchRequestSeqRef.current = requestSeq;
+
+    setFoundationState({ status: 'loading' });
+
+    try {
+      const response = await apiRequest<AdminFoundationStatusData>('/admin/foundation-status');
+      if (!isMountedRef.current || fetchRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      setFoundationState({
+        status: 'success',
+        data: response.data,
+        requestId: response.requestId,
+      });
+    } catch (error) {
+      if (!isMountedRef.current || fetchRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      if (error instanceof ApiClientError) {
+        setFoundationState({
+          status: 'error',
+          code: error.code,
+          httpStatus: error.status,
+          message: error.message,
+          requestId: error.requestId,
+        });
+        return;
+      }
+      setFoundationState({
+        status: 'error',
+        code: 'REQUEST_FAILED',
+        httpStatus: 0,
+        message: 'Unable to load live admin dashboard metrics.',
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    void loadFoundationStatus();
+
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, [loadFoundationStatus]);
 
   useEffect(() => {
     if (!mobileDrawerOpen) return;
@@ -204,7 +274,11 @@ export default function AdminCommandCenterPage() {
             {!sidebarCollapsed ? (
               <div className="adm-sidebar__meta">
                 <span>22 Modules Ready (UI)</span>
-                <small>Demo Preview • No Live Auth</small>
+                <small>
+                  {foundationState.status === 'success'
+                    ? 'Dashboard KPIs: Live API'
+                    : 'Dashboard KPIs: API Pending'}
+                </small>
               </div>
             ) : (
               <span className="adm-nav-item__num" title="22 Admin Modules">
@@ -319,16 +393,23 @@ export default function AdminCommandCenterPage() {
                     OP
                   </span>
                   <span className="adm-profile-btn__text">
-                    <strong>Operator</strong>
-                    <small>Demo Preview</small>
+                    <strong>
+                      {foundationState.status === 'success' ? 'Admin' : 'Operator'}
+                    </strong>
+                    <small>
+                      {foundationState.status === 'success' ? 'Live Session' : 'Demo Preview'}
+                    </small>
                   </span>
                 </button>
 
                 {profileMenuOpen && (
                   <div className="adm-popover" role="region" aria-label="Admin Profile Menu">
                     <div className="adm-popover__head">
-                      <strong>Admin Profile (Preview)</strong>
-                      <AdminStatusBadge tone="warn" label="NO AUTH" />
+                      <strong>Admin Profile</strong>
+                      <AdminStatusBadge
+                        tone={foundationState.status === 'success' ? 'ok' : 'warn'}
+                        label={foundationState.status === 'success' ? 'LIVE API' : 'NO AUTH'}
+                      />
                     </div>
                     <div className="adm-popover__actions">
                       <button
@@ -357,10 +438,14 @@ export default function AdminCommandCenterPage() {
 
           <main className="adm-content">
             <div className="adm-demo-strip" role="note">
-              <AdminStatusBadge tone="warn" label="UI PREVIEW MODE" />
+              <AdminStatusBadge
+                tone={foundationState.status === 'success' ? 'ok' : 'warn'}
+                label={foundationState.status === 'success' ? 'DASHBOARD LIVE + DEMO' : 'MIXED LIVE / DEMO'}
+              />
               <span>
-                Displaying static demo data for all 22 modules. Real authentication, D1 database
-                writes, and RBAC enforcement connect in upcoming phases.
+                Dashboard counts fetch live from <code>/api/v1/admin/foundation-status</code>.
+                Activity charts, approval queues, and all other module tables remain Static Demo
+                Data until their endpoints are implemented.
               </span>
             </div>
 
@@ -381,6 +466,10 @@ export default function AdminCommandCenterPage() {
             <AdminModuleWorkspace
               activeModule={activeModule}
               globalSearch={globalSearch}
+              foundationState={foundationState}
+              onRetryFoundationStatus={() => {
+                void loadFoundationStatus();
+              }}
               onGlobalSearchChange={setGlobalSearch}
               onSelectModule={handleSelectModule}
               onPreviewAction={showPreviewToast}
