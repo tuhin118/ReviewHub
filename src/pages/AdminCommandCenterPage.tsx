@@ -1,214 +1,441 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { Footer } from '../components/Footer';
-import { Navbar } from '../components/Navbar';
-import { AnimatedCounter } from '../components/scifi/AnimatedCounter';
-import { EnvBackdrop } from '../components/scifi/EnvBackdrop';
+import { AdminModuleWorkspace } from '../components/admin/AdminModuleWorkspace';
+import { AdminStatusBadge } from '../components/admin/AdminShellPrimitives';
+import {
+  ADMIN_MODULE_GROUPS,
+  ADMIN_MODULES,
+  ADMIN_NOTIFICATIONS,
+  type AdminModuleId,
+} from '../data/adminDemoData';
 
-type AdminModule =
-  | 'overview'
-  | 'users'
-  | 'publishers'
-  | 'approvals'
-  | 'bans'
-  | 'audit'
-  | 'analytics';
+function MenuIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="M4 7h16M4 12h16M4 17h16" />
+    </svg>
+  );
+}
 
-const ADMIN_MODULES: Array<{ id: AdminModule; code: string; label: string }> = [
-  { id: 'overview', code: 'CMD-01', label: 'Command Overview' },
-  { id: 'users', code: 'USR-02', label: 'User Management' },
-  { id: 'publishers', code: 'PUB-03', label: 'Publisher Verify' },
-  { id: 'approvals', code: 'MOD-04', label: 'Approval Center' },
-  { id: 'bans', code: 'BAN-05', label: 'Ban Management' },
-  { id: 'audit', code: 'AUD-06', label: 'Audit Logs' },
-  { id: 'analytics', code: 'ANL-07', label: 'Platform Analytics' },
-];
+function CollapseIcon({ collapsed }: { collapsed: boolean }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      {collapsed ? (
+        <path d="M9 18l6-6-6-6M4 5v14" />
+      ) : (
+        <path d="M15 18l-6-6 6-6M20 5v14" />
+      )}
+    </svg>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <circle cx="11" cy="11" r="7" />
+      <path d="M21 21l-4.35-4.35" />
+    </svg>
+  );
+}
+
+function BellIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <path d="M18 8a6 6 0 00-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 01-3.46 0" />
+    </svg>
+  );
+}
 
 export default function AdminCommandCenterPage() {
-  const [activeModule, setActiveModule] = useState<AdminModule>('overview');
-  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [activeModule, setActiveModule] = useState<AdminModuleId>('dashboard');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const activeMeta =
+    ADMIN_MODULES.find((mod) => mod.id === activeModule) ?? ADMIN_MODULES[0];
+
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMobileDrawerOpen(false);
+        mobileMenuBtnRef.current?.focus();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [mobileDrawerOpen]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setNotificationsOpen(false);
+        setProfileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showPreviewToast = (actionLabel: string) => {
+    setToastMessage(
+      `UI Preview Only (${actionLabel}): No backend API call or real administrative change was executed.`,
+    );
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+    }, 4500);
+  };
+
+  const handleSelectModule = (moduleId: AdminModuleId) => {
+    setActiveModule(moduleId);
+    setMobileDrawerOpen(false);
+    setNotificationsOpen(false);
+    setProfileMenuOpen(false);
+  };
+
+  const handleTopbarSearchSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    setActiveModule('global_search');
+    setNotificationsOpen(false);
+    setProfileMenuOpen(false);
+  };
+
+  const renderSidebarNavigation = (isMobileDrawer: boolean) => (
+    <div className="adm-nav-scroll">
+      {ADMIN_MODULE_GROUPS.map((group) => {
+        const items = ADMIN_MODULES.filter((mod) => mod.group === group);
+        return (
+          <div key={group} className="adm-nav-group">
+            {(!sidebarCollapsed || isMobileDrawer) && (
+              <div className="adm-nav-group__title">{group}</div>
+            )}
+            <div className="adm-nav-list">
+              {items.map((mod) => {
+                const isActive = mod.id === activeModule;
+                return (
+                  <button
+                    key={mod.id}
+                    type="button"
+                    title={mod.label}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`adm-nav-item ${isActive ? 'adm-nav-item--active' : ''}`}
+                    onClick={() => handleSelectModule(mod.id)}
+                  >
+                    <span className="adm-nav-item__num">{mod.number}</span>
+                    {(!sidebarCollapsed || isMobileDrawer) && (
+                      <>
+                        <span className="adm-nav-item__label">{mod.label}</span>
+                        {mod.badgeText && (
+                          <span className="adm-nav-item__badge">{mod.badgeText}</span>
+                        )}
+                      </>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
-    <>
-      <EnvBackdrop variant="admin" />
-      <Navbar />
-      <main className="env-shell">
-        <div className="container admin-citadel sci-reveal">
-          <div className="sci-panel hud-brackets admin-ticker">
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
-              <span className="hud-chip hud-chip--cyan">MILITARY INTELLIGENCE CONTROL ROOM</span>
-              <span>UI PREVIEW SHELL // SAMPLE DEMO DATA ONLY</span>
+    <div className="adm-root">
+      <div
+        className={`adm-shell ${sidebarCollapsed ? 'adm-shell--collapsed' : ''}`}
+      >
+        <aside className="adm-sidebar" aria-label="Admin Command Center Modules">
+          <div className="adm-sidebar__brand">
+            <Link to="/" className="adm-brand-link" aria-label="Return to ReviewHub Public Site">
+              <span className="adm-brand-mark" aria-hidden="true">
+                RH
+              </span>
+              {!sidebarCollapsed && (
+                <span className="adm-brand-text">
+                  <strong>
+                    Review<span>Hub</span>
+                  </strong>
+                  <small>ADMIN COMMAND</small>
+                </span>
+              )}
+            </Link>
+            <button
+              type="button"
+              className="adm-icon-btn"
+              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-expanded={!sidebarCollapsed}
+              onClick={() => setSidebarCollapsed((prev) => !prev)}
+            >
+              <CollapseIcon collapsed={sidebarCollapsed} />
+            </button>
+          </div>
+
+          {renderSidebarNavigation(false)}
+
+          <div className="adm-sidebar__foot">
+            {!sidebarCollapsed ? (
+              <div className="adm-sidebar__meta">
+                <span>22 Modules Ready (UI)</span>
+                <small>Demo Preview • No Live Auth</small>
+              </div>
+            ) : (
+              <span className="adm-nav-item__num" title="22 Admin Modules">
+                22
+              </span>
+            )}
+          </div>
+        </aside>
+
+        <div className="adm-main">
+          <header className="adm-topbar">
+            <div className="adm-topbar__left">
+              <button
+                ref={mobileMenuBtnRef}
+                type="button"
+                className="adm-icon-btn adm-mobile-only"
+                aria-label="Open admin module drawer"
+                aria-expanded={mobileDrawerOpen}
+                onClick={() => setMobileDrawerOpen(true)}
+              >
+                <MenuIcon />
+              </button>
+
+              <div className="adm-breadcrumb">
+                <span className="adm-breadcrumb__root">Admin</span>
+                <span aria-hidden="true">/</span>
+                <strong className="adm-breadcrumb__current">{activeMeta.shortLabel}</strong>
+              </div>
+
+              <div className="adm-topbar__quick-links">
+                <Link to="/" className="adm-nav-pill">
+                  Public Site
+                </Link>
+                <Link to="/admin/xelvor" className="adm-nav-pill">
+                  XELVOR Preview
+                </Link>
+              </div>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
-              <Link to="/admin/xelvor" className="btn btn-secondary">
-                Launch XELVOR UI Preview
-              </Link>
+
+            <form className="adm-topbar__search" role="search" onSubmit={handleTopbarSearchSubmit}>
+              <span className="adm-topbar__search-icon">
+                <SearchIcon />
+              </span>
+              <label htmlFor="adm-global-search-input" className="sr-only">
+                Global search across Admin Command Center
+              </label>
+              <input
+                id="adm-global-search-input"
+                type="search"
+                className="adm-topbar__search-input"
+                value={globalSearch}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                placeholder="Search 22 modules or demo records..."
+              />
+            </form>
+
+            <div className="adm-topbar__right">
+              <div className="adm-popover-wrap">
+                <button
+                  type="button"
+                  className="adm-icon-btn"
+                  aria-label="Toggle notifications preview"
+                  aria-expanded={notificationsOpen}
+                  onClick={() => {
+                    setNotificationsOpen((prev) => !prev);
+                    setProfileMenuOpen(false);
+                  }}
+                >
+                  <BellIcon />
+                  <span className="adm-notif-dot" aria-hidden="true" />
+                </button>
+
+                {notificationsOpen && (
+                  <div className="adm-popover" role="region" aria-label="Demo Notifications">
+                    <div className="adm-popover__head">
+                      <strong>Notifications (Demo)</strong>
+                      <AdminStatusBadge tone="warn" label="PREVIEW" />
+                    </div>
+                    <div className="adm-popover__list">
+                      {ADMIN_NOTIFICATIONS.map((item) => (
+                        <div key={item.id} className="adm-popover__item">
+                          <strong>{item.title}</strong>
+                          <span>
+                            {item.audience} • {item.updatedAt}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ width: '100%' }}
+                      onClick={() => handleSelectModule('notification_center')}
+                    >
+                      Open Notification Center
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="adm-popover-wrap">
+                <button
+                  type="button"
+                  className="adm-profile-btn"
+                  aria-expanded={profileMenuOpen}
+                  onClick={() => {
+                    setProfileMenuOpen((prev) => !prev);
+                    setNotificationsOpen(false);
+                  }}
+                >
+                  <span className="adm-avatar" aria-hidden="true">
+                    OP
+                  </span>
+                  <span className="adm-profile-btn__text">
+                    <strong>Operator</strong>
+                    <small>Demo Preview</small>
+                  </span>
+                </button>
+
+                {profileMenuOpen && (
+                  <div className="adm-popover" role="region" aria-label="Admin Profile Menu">
+                    <div className="adm-popover__head">
+                      <strong>Admin Profile (Preview)</strong>
+                      <AdminStatusBadge tone="warn" label="NO AUTH" />
+                    </div>
+                    <div className="adm-popover__actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => handleSelectModule('admin_profile')}
+                      >
+                        Profile &amp; Personalization
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => handleSelectModule('admin_settings')}
+                      >
+                        Admin Settings
+                      </button>
+                      <Link to="/" className="btn btn-secondary">
+                        Exit to Public Site
+                      </Link>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </header>
+
+          <main className="adm-content">
+            <div className="adm-demo-strip" role="note">
+              <AdminStatusBadge tone="warn" label="UI PREVIEW MODE" />
+              <span>
+                Displaying static demo data for all 22 modules. Real authentication, D1 database
+                writes, and RBAC enforcement connect in upcoming phases.
+              </span>
+            </div>
+
+            {toastMessage && (
+              <div className="adm-toast" role="status" aria-live="polite">
+                <span>{toastMessage}</span>
+                <button
+                  type="button"
+                  className="adm-toast__close"
+                  aria-label="Dismiss notice"
+                  onClick={() => setToastMessage(null)}
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            <AdminModuleWorkspace
+              activeModule={activeModule}
+              globalSearch={globalSearch}
+              onGlobalSearchChange={setGlobalSearch}
+              onSelectModule={handleSelectModule}
+              onPreviewAction={showPreviewToast}
+            />
+          </main>
+        </div>
+      </div>
+
+      {mobileDrawerOpen && (
+        <div
+          className="adm-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Admin Modules Drawer"
+          onClick={() => setMobileDrawerOpen(false)}
+        >
+          <div className="adm-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="adm-drawer__head">
+              <span className="adm-brand-text">
+                <strong>
+                  Review<span>Hub</span>
+                </strong>
+                <small>22 ADMIN MODULES</small>
+              </span>
               <button
                 type="button"
-                className="btn btn-secondary"
-                onClick={() => setRailCollapsed((prev) => !prev)}
+                className="adm-icon-btn"
+                aria-label="Close admin drawer"
+                onClick={() => setMobileDrawerOpen(false)}
               >
-                {railCollapsed ? 'Expand Rail' : 'Compact Rail'}
+                ✕
               </button>
             </div>
-          </div>
 
-          <div className={`admin-layout ${railCollapsed ? 'admin-layout--collapsed' : ''}`}>
-            <aside className="sci-panel hud-brackets admin-rail" aria-label="Admin Modules">
-              {ADMIN_MODULES.map((mod) => (
-                <button
-                  key={mod.id}
-                  type="button"
-                  className={`admin-rail__btn ${
-                    activeModule === mod.id ? 'admin-rail__btn--active' : ''
-                  }`}
-                  aria-current={activeModule === mod.id ? 'page' : undefined}
-                  onClick={() => setActiveModule(mod.id)}
-                >
-                  <span>{railCollapsed ? mod.code : mod.label}</span>
-                  {!railCollapsed && <span>{mod.code}</span>}
-                </button>
-              ))}
-            </aside>
+            <div className="adm-drawer__quick">
+              <Link
+                to="/"
+                className="btn btn-secondary"
+                onClick={() => setMobileDrawerOpen(false)}
+              >
+                Public Site
+              </Link>
+              <Link
+                to="/admin/xelvor"
+                className="btn btn-secondary"
+                onClick={() => setMobileDrawerOpen(false)}
+              >
+                XELVOR UI
+              </Link>
+            </div>
 
-            <section className="admin-workspace" aria-label="Admin Module Workspace">
-              <div className="admin-kpi-grid sci-stagger">
-                <article className="sci-panel sci-panel--interactive hud-brackets pub-metric-card">
-                  <span className="foundation-box__label">Pending Approvals (Sample)</span>
-                  <span className="pub-metric-val">
-                    <AnimatedCounter target={14} />
-                  </span>
-                  <span className="section-desc">Demo Listings &amp; Reviews</span>
-                </article>
-                <article className="sci-panel sci-panel--interactive hud-brackets pub-metric-card">
-                  <span className="foundation-box__label">Verified Publishers (Sample)</span>
-                  <span className="pub-metric-val">
-                    <AnimatedCounter target={28} />
-                  </span>
-                  <span className="section-desc">Demo Count (Guard Pending 2B)</span>
-                </article>
-                <article className="sci-panel sci-panel--interactive hud-brackets pub-metric-card">
-                  <span className="foundation-box__label">Active Bans (Sample)</span>
-                  <span className="pub-metric-val" style={{ color: 'var(--sci-cyan)' }}>
-                    <AnimatedCounter target={3} />
-                  </span>
-                  <span className="section-desc">Demo Login / Posting / IP</span>
-                </article>
-                <article className="sci-panel sci-panel--interactive hud-brackets pub-metric-card">
-                  <span className="foundation-box__label">Storage Gauge (Demo Sample)</span>
-                  <span className="pub-metric-val">
-                    <AnimatedCounter target={12} suffix="%" />
-                  </span>
-                  <span className="section-desc">UI Placeholder (500MB Monitor 2C)</span>
-                </article>
-              </div>
-
-              <div className="sci-panel hud-brackets admin-table-card sci-reveal">
-                <div className="foundation-card__header">
-                  <div>
-                    <span className="hud-chip hud-chip--cyan">
-                      UI MODULE // {activeModule.toUpperCase()}
-                    </span>
-                    <h1 className="section-title" style={{ marginTop: '0.25rem' }}>
-                      {ADMIN_MODULES.find((m) => m.id === activeModule)?.label}
-                    </h1>
-                  </div>
-                  <span className="hud-chip hud-chip--warn">
-                    STATIC DEMO // BACKEND PENDING 2B/2C
-                  </span>
-                </div>
-
-                {activeModule === 'overview' && (
-                  <div className="admin-row">
-                    <div>
-                      <strong>Admin Command UI Shell (Demo Preview)</strong>
-                      <p className="section-desc">
-                        Visual layout preview only. Live D1 queries, TOTP 2FA enforcement, and
-                        append-only audit writes connect in Milestones 2B–2C.
-                      </p>
-                    </div>
-                    <span className="hud-chip hud-chip--warn">LOGS &amp; API PENDING 2B/2C</span>
-                  </div>
-                )}
-
-                {activeModule === 'users' && (
-                  <div className="admin-row">
-                    <div>
-                      <strong>Demo Record: nadia.r@example.invalid</strong>
-                      <p className="section-desc">Sample Role: User • Demo Status: Active</p>
-                    </div>
-                    <div className="admin-row__actions">
-                      <span className="hud-chip hud-chip--warn">ROLE CONTROLS PENDING 2C</span>
-                      <span className="hud-chip hud-chip--cyan">SESSION REVOKE PENDING 2B</span>
-                    </div>
-                  </div>
-                )}
-
-                {activeModule === 'publishers' && (
-                  <div className="admin-row">
-                    <div>
-                      <strong>Demo Record: Kestrel Sec Labs (Sample Publisher)</strong>
-                      <p className="section-desc">
-                        Admin grant and instant backend permission revocation connect in 2B–2C.
-                      </p>
-                    </div>
-                    <span className="hud-chip hud-chip--warn">BACKEND GUARD PENDING 2B/2C</span>
-                  </div>
-                )}
-
-                {activeModule === 'approvals' && (
-                  <div className="admin-row">
-                    <div>
-                      <strong>Demo Queue Item: PacketGuard DNS (Sample App)</strong>
-                      <p className="section-desc">
-                        UI placeholder for New Listings, Post Revisions, New Reviews &amp; Review Revisions.
-                      </p>
-                    </div>
-                    <span className="hud-chip hud-chip--warn">DEMO PENDING QUEUE</span>
-                  </div>
-                )}
-
-                {activeModule === 'bans' && (
-                  <div className="admin-row">
-                    <div>
-                      <strong>Three-Level Ban Matrix (UI Placeholder)</strong>
-                      <p className="section-desc">
-                        Planned Login Ban (Temp/Perm), Posting Ban, and IP Security Ban with fast Unban.
-                      </p>
-                    </div>
-                    <span className="hud-chip hud-chip--warn">ENFORCEMENT PENDING 2B/2C</span>
-                  </div>
-                )}
-
-                {activeModule === 'audit' && (
-                  <div className="admin-row">
-                    <div>
-                      <strong>DEMO-AUDIT-001 • GRANT_PUBLISHER (Static Sample)</strong>
-                      <p className="section-desc">
-                        Planned application-level append-only audit log with secret redaction.
-                      </p>
-                    </div>
-                    <span className="hud-chip hud-chip--warn">PERSISTENCE PENDING 2B/2C</span>
-                  </div>
-                )}
-
-                {activeModule === 'analytics' && (
-                  <div className="admin-row">
-                    <div>
-                      <strong>Platform Growth &amp; Rating Telemetry (Demo Preview)</strong>
-                      <p className="section-desc">
-                        UI placeholder. Real aggregated D1 analytics connect in Milestone 2C.
-                      </p>
-                    </div>
-                    <span className="hud-chip hud-chip--warn">D1 INTEGRATION PENDING 2C</span>
-                  </div>
-                )}
-              </div>
-            </section>
+            {renderSidebarNavigation(true)}
           </div>
         </div>
-      </main>
-      <Footer />
-    </>
+      )}
+    </div>
   );
 }
