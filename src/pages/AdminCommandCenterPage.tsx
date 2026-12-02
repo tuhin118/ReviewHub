@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { AdminModuleWorkspace } from '../components/admin/AdminModuleWorkspace';
 import { AdminStatusBadge } from '../components/admin/AdminShellPrimitives';
+import { useAuth } from '../contexts/AuthContext';
 import {
   ADMIN_MODULE_GROUPS,
   ADMIN_MODULES,
@@ -13,6 +14,7 @@ import type { AdminFoundationStatusData } from '../types/api';
 
 export type AdminFoundationStatusState =
   | { status: 'loading' }
+  | { status: 'preview' }
   | {
       status: 'error';
       code: string;
@@ -25,6 +27,10 @@ export type AdminFoundationStatusState =
       data: AdminFoundationStatusData;
       requestId: string;
     };
+
+interface AdminCommandCenterPageProps {
+  isUiPreview?: boolean;
+}
 
 function MenuIcon() {
   return (
@@ -64,7 +70,9 @@ function BellIcon() {
   );
 }
 
-export default function AdminCommandCenterPage() {
+export default function AdminCommandCenterPage({
+  isUiPreview = false,
+}: AdminCommandCenterPageProps) {
   const [activeModule, setActiveModule] = useState<AdminModuleId>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -72,9 +80,12 @@ export default function AdminCommandCenterPage() {
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [foundationState, setFoundationState] = useState<AdminFoundationStatusState>({
-    status: 'loading',
-  });
+  const [foundationState, setFoundationState] = useState<AdminFoundationStatusState>(
+    isUiPreview ? { status: 'preview' } : { status: 'loading' },
+  );
+
+  const { user, logout, isLoggingOut, markSessionExpired } = useAuth();
+  const navigate = useNavigate();
 
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -85,6 +96,11 @@ export default function AdminCommandCenterPage() {
     ADMIN_MODULES.find((mod) => mod.id === activeModule) ?? ADMIN_MODULES[0];
 
   const loadFoundationStatus = useCallback(async () => {
+    if (isUiPreview) {
+      setFoundationState({ status: 'preview' });
+      return;
+    }
+
     const requestSeq = fetchRequestSeqRef.current + 1;
     fetchRequestSeqRef.current = requestSeq;
 
@@ -105,6 +121,10 @@ export default function AdminCommandCenterPage() {
         return;
       }
       if (error instanceof ApiClientError) {
+        if (error.status === 401) {
+          markSessionExpired('Your admin session has expired. Please log in again.');
+          return;
+        }
         setFoundationState({
           status: 'error',
           code: error.code,
@@ -121,7 +141,7 @@ export default function AdminCommandCenterPage() {
         message: 'Unable to load live admin dashboard metrics.',
       });
     }
-  }, []);
+  }, [isUiPreview, markSessionExpired]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -196,6 +216,24 @@ export default function AdminCommandCenterPage() {
     setNotificationsOpen(false);
     setProfileMenuOpen(false);
   };
+
+  const handleLogout = async () => {
+    try {
+      await logout();
+      setProfileMenuOpen(false);
+      navigate('/login', { replace: true });
+    } catch {
+      setToastMessage('Network error while logging out. Please try again.');
+    }
+  };
+
+  const operatorInitials = user?.name
+    ? user.name
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((part) => part[0]?.toUpperCase() ?? '')
+        .join('') || 'AD'
+    : 'OP';
 
   const renderSidebarNavigation = (isMobileDrawer: boolean) => (
     <div className="adm-nav-scroll">
@@ -277,7 +315,9 @@ export default function AdminCommandCenterPage() {
                 <small>
                   {foundationState.status === 'success'
                     ? 'Dashboard KPIs: Live API'
-                    : 'Dashboard KPIs: API Pending'}
+                    : isUiPreview
+                      ? 'Dashboard KPIs: UI Preview'
+                      : 'Dashboard KPIs: Verifying'}
                 </small>
               </div>
             ) : (
@@ -312,8 +352,11 @@ export default function AdminCommandCenterPage() {
                 <Link to="/" className="adm-nav-pill">
                   Public Site
                 </Link>
-                <Link to="/admin/xelvor" className="adm-nav-pill">
-                  XELVOR Preview
+                <Link
+                  to={isUiPreview ? '/admin/xelvor?preview=ui' : '/admin/xelvor'}
+                  className="adm-nav-pill"
+                >
+                  XELVOR {isUiPreview ? 'Preview' : 'Console'}
                 </Link>
               </div>
             </div>
@@ -390,14 +433,12 @@ export default function AdminCommandCenterPage() {
                   }}
                 >
                   <span className="adm-avatar" aria-hidden="true">
-                    OP
+                    {operatorInitials}
                   </span>
                   <span className="adm-profile-btn__text">
-                    <strong>
-                      {foundationState.status === 'success' ? 'Admin' : 'Operator'}
-                    </strong>
+                    <strong>{user ? user.name : 'Operator'}</strong>
                     <small>
-                      {foundationState.status === 'success' ? 'Live Session' : 'Demo Preview'}
+                      {user ? `@${user.username}` : 'Demo Preview'}
                     </small>
                   </span>
                 </button>
@@ -407,8 +448,8 @@ export default function AdminCommandCenterPage() {
                     <div className="adm-popover__head">
                       <strong>Admin Profile</strong>
                       <AdminStatusBadge
-                        tone={foundationState.status === 'success' ? 'ok' : 'warn'}
-                        label={foundationState.status === 'success' ? 'LIVE API' : 'NO AUTH'}
+                        tone={user ? 'ok' : 'warn'}
+                        label={user ? 'AUTHENTICATED' : 'UI PREVIEW'}
                       />
                     </div>
                     <div className="adm-popover__actions">
@@ -429,6 +470,18 @@ export default function AdminCommandCenterPage() {
                       <Link to="/" className="btn btn-secondary">
                         Exit to Public Site
                       </Link>
+                      {user && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={isLoggingOut}
+                          onClick={() => {
+                            void handleLogout();
+                          }}
+                        >
+                          {isLoggingOut ? 'Logging out...' : 'Logout'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -440,12 +493,18 @@ export default function AdminCommandCenterPage() {
             <div className="adm-demo-strip" role="note">
               <AdminStatusBadge
                 tone={foundationState.status === 'success' ? 'ok' : 'warn'}
-                label={foundationState.status === 'success' ? 'DASHBOARD LIVE + DEMO' : 'MIXED LIVE / DEMO'}
+                label={
+                  isUiPreview
+                    ? 'UI PREVIEW (NO AUTH)'
+                    : foundationState.status === 'success'
+                      ? 'DASHBOARD LIVE + DEMO'
+                      : 'MIXED LIVE / DEMO'
+                }
               />
               <span>
-                Dashboard counts fetch live from <code>/api/v1/admin/foundation-status</code>.
-                Activity charts, approval queues, and all other module tables remain Static Demo
-                Data until their endpoints are implemented.
+                {isUiPreview
+                  ? 'Visual UI Preview Mode: Live admin API requests and protected actions are disabled without authentication.'
+                  : 'Dashboard counts fetch live from /api/v1/admin/foundation-status. Activity charts, approval queues, and all other module tables remain Static Demo Data until their endpoints are implemented.'}
               </span>
             </div>
 
@@ -513,11 +572,11 @@ export default function AdminCommandCenterPage() {
                 Public Site
               </Link>
               <Link
-                to="/admin/xelvor"
+                to={isUiPreview ? '/admin/xelvor?preview=ui' : '/admin/xelvor'}
                 className="btn btn-secondary"
                 onClick={() => setMobileDrawerOpen(false)}
               >
-                XELVOR UI
+                XELVOR
               </Link>
             </div>
 
