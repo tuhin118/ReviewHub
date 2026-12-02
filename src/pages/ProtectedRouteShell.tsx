@@ -1,6 +1,8 @@
+import { useSearchParams } from 'react-router-dom';
 import { Footer } from '../components/Footer';
 import { Navbar } from '../components/Navbar';
 import { RouteGuard } from '../components/foundation/RouteGuard';
+import { useAuth } from '../contexts/AuthContext';
 import AdminCommandCenterPage from './AdminCommandCenterPage';
 import PublisherDashboardPage from './PublisherDashboardPage';
 import UserDashboardPage from './UserDashboardPage';
@@ -11,6 +13,10 @@ interface ProtectedRouteShellProps {
 }
 
 export default function ProtectedRouteShell({ area }: ProtectedRouteShellProps) {
+  const { status } = useAuth();
+  const [searchParams] = useSearchParams();
+  const isUiPreview = status !== 'authenticated' && searchParams.get('preview') === 'ui';
+
   const requiredRole =
     area === 'publisher' ? 'publisher' : area === 'admin' || area === 'xelvor' ? 'admin' : 'user';
 
@@ -33,7 +39,7 @@ export default function ProtectedRouteShell({ area }: ProtectedRouteShellProps) 
   if (area === 'admin') {
     return (
       <RouteGuard requiredRole={requiredRole} allowUiPreview>
-        <AdminCommandCenterPage />
+        <AdminCommandCenterPage isUiPreview={isUiPreview} />
       </RouteGuard>
     );
   }
