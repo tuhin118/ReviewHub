@@ -116,3 +116,44 @@
   color: var(--neon-green);
   background: var(--neon-green-tint);
 }
+
+/* Logout Failure Alert Bars (Navbar, Mobile Drawer, RouteGuard, Admin Topbar) */
+.nav-logout-alert {
+  border-top: 1px solid rgba(255, 77, 109, 0.45);
+  background: rgba(42, 10, 18, 0.94);
+  color: #ffd7df;
+  font-size: 0.8rem;
+  padding: 0.5rem 0;
+}
+
+.nav-logout-alert__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem;
+}
+
+.nav-logout-alert__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.nav-logout-alert--inline {
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 77, 109, 0.45);
+  background: rgba(42, 10, 18, 0.94);
+  color: #ffd7df;
+  font-size: 0.78rem;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.adm-toast.adm-toast--error {
+  border-color: rgba(255, 77, 109, 0.52);
+  background: rgba(42, 10, 18, 0.96);
+  color: #ffd7df;
+}
