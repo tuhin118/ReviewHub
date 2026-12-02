@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
+import { getDefaultRouteForRole } from '../lib/authLogic';
 
 interface NavbarProps {
   onFocusSearch?: () => void;
@@ -12,6 +14,13 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
   const firstNavLinkRef = useRef<HTMLAnchorElement | null>(null);
   const wasDrawerOpenRef = useRef(false);
   const location = useLocation();
+  const navigate = useNavigate();
+
+  const { status, user, role, logout, isLoggingOut } = useAuth();
+  const isAuthenticated = status === 'authenticated' && user !== null;
+  const workspacePath = getDefaultRouteForRole(role);
+  const workspaceLabel =
+    role === 'admin' ? 'Admin' : role === 'publisher' ? 'Publisher' : 'Dashboard';
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -96,8 +105,25 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
     setDrawerOpen(false);
   };
 
+  const handleLogout = async () => {
+    try {
+      await logout();
+      setDrawerOpen(false);
+      navigate('/login', { replace: true });
+    } catch {
+      // Keeps current state so user can retry safely
+    }
+  };
+
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `nav-link ${isActive ? 'nav-link--active' : ''}`;
+
+  const statusPillText =
+    status === 'loading'
+      ? 'CHECKING SESSION'
+      : isAuthenticated
+        ? `${role.toUpperCase()} ACCESS`
+        : 'GUEST ACCESS';
 
   return (
     <>
@@ -140,18 +166,38 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
           </nav>
 
           <div className="nav-actions">
-            <span className="nav-guest-pill" title="No login required to browse">
+            <span className="nav-guest-pill" title="Current session access level">
               <span className="live-dot" aria-hidden="true" />
-              GUEST ACCESS
+              {statusPillText}
             </span>
 
             <div className="nav-auth-desktop">
-              <Link to="/login" className="btn btn-secondary">
-                Login
-              </Link>
-              <Link to="/register" className="btn btn-primary">
-                Register
-              </Link>
+              {isAuthenticated ? (
+                <>
+                  <Link to={workspacePath} className="btn btn-primary">
+                    {workspaceLabel}
+                  </Link>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={isLoggingOut}
+                    onClick={() => {
+                      void handleLogout();
+                    }}
+                  >
+                    {isLoggingOut ? 'Logging out...' : 'Logout'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Link to="/login" className="btn btn-secondary">
+                    Login
+                  </Link>
+                  <Link to="/register" className="btn btn-primary">
+                    Register
+                  </Link>
+                </>
+              )}
             </div>
 
             <button
@@ -223,24 +269,93 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
               <Link to="/nexora" className="mobile-drawer__link" onClick={closeAndNavigate}>
                 NEXORA Assistant
               </Link>
-              <Link to="/publisher" className="mobile-drawer__link" onClick={closeAndNavigate}>
-                Publisher Deck (UI Preview)
-              </Link>
-              <Link to="/admin" className="mobile-drawer__link" onClick={closeAndNavigate}>
-                Admin Citadel (UI Preview)
-              </Link>
-              <Link to="/admin/xelvor" className="mobile-drawer__link" onClick={closeAndNavigate}>
-                XELVOR Sentinel (UI Preview)
-              </Link>
+
+              {isAuthenticated ? (
+                <>
+                  <Link to="/dashboard" className="mobile-drawer__link" onClick={closeAndNavigate}>
+                    User Dashboard
+                  </Link>
+                  <Link to="/settings" className="mobile-drawer__link" onClick={closeAndNavigate}>
+                    Account Settings
+                  </Link>
+                  {(role === 'publisher' || role === 'admin') && (
+                    <Link to="/publisher" className="mobile-drawer__link" onClick={closeAndNavigate}>
+                      Publisher Deck
+                    </Link>
+                  )}
+                  {role === 'admin' && (
+                    <>
+                      <Link to="/admin" className="mobile-drawer__link" onClick={closeAndNavigate}>
+                        Admin Citadel
+                      </Link>
+                      <Link
+                        to="/admin/xelvor"
+                        className="mobile-drawer__link"
+                        onClick={closeAndNavigate}
+                      >
+                        XELVOR Sentinel
+                      </Link>
+                    </>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Link
+                    to="/publisher?preview=ui"
+                    className="mobile-drawer__link"
+                    onClick={closeAndNavigate}
+                  >
+                    Publisher Deck (UI Preview)
+                  </Link>
+                  <Link
+                    to="/admin?preview=ui"
+                    className="mobile-drawer__link"
+                    onClick={closeAndNavigate}
+                  >
+                    Admin Citadel (UI Preview)
+                  </Link>
+                  <Link
+                    to="/admin/xelvor?preview=ui"
+                    className="mobile-drawer__link"
+                    onClick={closeAndNavigate}
+                  >
+                    XELVOR Sentinel (UI Preview)
+                  </Link>
+                </>
+              )}
             </div>
 
             <div className="mobile-drawer__footer">
-              <Link to="/login" className="btn btn-secondary" onClick={closeAndNavigate}>
-                Login
-              </Link>
-              <Link to="/register" className="btn btn-primary" onClick={closeAndNavigate}>
-                Register
-              </Link>
+              {isAuthenticated ? (
+                <>
+                  <Link
+                    to={workspacePath}
+                    className="btn btn-primary"
+                    onClick={closeAndNavigate}
+                  >
+                    {workspaceLabel}
+                  </Link>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={isLoggingOut}
+                    onClick={() => {
+                      void handleLogout();
+                    }}
+                  >
+                    {isLoggingOut ? 'Logging out...' : 'Logout'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Link to="/login" className="btn btn-secondary" onClick={closeAndNavigate}>
+                    Login
+                  </Link>
+                  <Link to="/register" className="btn btn-primary" onClick={closeAndNavigate}>
+                    Register
+                  </Link>
+                </>
+              )}
             </div>
           </div>
         </div>
