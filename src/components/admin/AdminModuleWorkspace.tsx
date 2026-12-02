@@ -275,21 +275,43 @@ export function AdminModuleWorkspace({
             badge={
               foundationState.status === 'success'
                 ? 'LIVE D1 DATA'
-                : foundationState.status === 'loading'
-                  ? 'LOADING'
-                  : 'API ERROR'
+                : foundationState.status === 'preview'
+                  ? 'UI PREVIEW ONLY'
+                  : foundationState.status === 'loading'
+                    ? 'LOADING'
+                    : 'API ERROR'
             }
             actions={
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={foundationState.status === 'loading'}
-                onClick={onRetryFoundationStatus}
-              >
-                {foundationState.status === 'loading' ? 'Loading...' : 'Refresh Live Data'}
-              </button>
+              foundationState.status !== 'preview' ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={foundationState.status === 'loading'}
+                  onClick={onRetryFoundationStatus}
+                >
+                  {foundationState.status === 'loading' ? 'Loading...' : 'Refresh Live Data'}
+                </button>
+              ) : (
+                <Link to="/login" className="btn btn-primary">
+                  Login as Admin
+                </Link>
+              )
             }
           >
+            {foundationState.status === 'preview' && (
+              <div className="adm-empty" role="note">
+                <AdminStatusBadge tone="warn" label="NOT AUTHENTICATED // DEMO PREVIEW" />
+                <p className="adm-empty__title">Live Admin KPIs Disabled in UI Preview</p>
+                <p className="adm-empty__desc">
+                  UI Preview is strictly for inspecting layout. Live D1 counts and administrative
+                  actions require authenticated Administrator access.
+                </p>
+                <Link to="/login" className="btn btn-primary">
+                  Go to Login
+                </Link>
+              </div>
+            )}
+
             {foundationState.status === 'loading' && (
               <div role="status" aria-live="polite">
                 <p className="adm-note" style={{ marginBottom: '0.75rem' }}>
@@ -1102,8 +1124,11 @@ export function AdminModuleWorkspace({
           <AdminGlassPanel
             title="Security Event Stream (Demo)"
             actions={
-              <Link to="/admin/xelvor" className="btn btn-secondary">
-                Open XELVOR UI Preview
+              <Link
+                to={foundationState.status === 'preview' ? '/admin/xelvor?preview=ui' : '/admin/xelvor'}
+                className="btn btn-secondary"
+              >
+                Open XELVOR Console
               </Link>
             }
           >
