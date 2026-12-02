@@ -1,13 +1,30 @@
-import { useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { CyberEarth } from '../components/auth/CyberEarth';
+import { TurnstileWidget } from '../components/auth/TurnstileWidget';
 import { Footer } from '../components/Footer';
 import { Navbar } from '../components/Navbar';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  classifyAuthError,
+  mapBackendUserRole,
+  resolvePostLoginRedirect,
+  validateLoginSubmission,
+  validateRegisterSubmission,
+} from '../lib/authLogic';
 import '../styles/auth.css';
 
 interface AuthFoundationPageProps {
   mode: 'login' | 'register' | 'forgot-password';
 }
+
+interface AuthRouteState {
+  from?: string;
+}
+
+const TURNSTILE_SITE_KEY = (
+  (import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined) ?? ''
+).trim();
 
 function BrandWingIcon() {
   return (
@@ -122,12 +139,61 @@ function EyeIcon({ visible }: { visible: boolean }) {
 }
 
 export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [termsAccepted, setTermsAccepted] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<{
+    kind: 'error' | 'network';
+    message: string;
+  } | null>(null);
+  const [registerNotice, setRegisterNotice] = useState<{
+    emailDeliveryAvailable: boolean;
+    message: string;
+  } | null>(null);
+
+  const isMountedRef = useRef(true);
+  const submittingRef = useRef(false);
+
+  const { status, role, sessionNotice, clearSessionNotice, login, register } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const routeState = (location.state as AuthRouteState | null) ?? null;
+  const requestedFrom = routeState?.from ?? null;
 
   const isLogin = mode === 'login';
   const isRegister = mode === 'register';
   const isForgot = mode === 'forgot-password';
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setErrorBanner(null);
+    setRegisterNotice(null);
+    setPassword('');
+    setConfirmPassword('');
+    setTurnstileToken('');
+    setTurnstileResetSignal((prev) => prev + 1);
+  }, [mode]);
+
+  useEffect(() => {
+    if ((isLogin || isRegister) && status === 'authenticated') {
+      const target = resolvePostLoginRedirect(role, requestedFrom);
+      navigate(target, { replace: true });
+    }
+  }, [isLogin, isRegister, status, role, requestedFrom, navigate]);
 
   const headingFirst = isLogin ? 'Welcome' : isRegister ? 'Create' : 'Reset';
   const headingAccent = isLogin ? 'Back!' : isRegister ? 'Account!' : 'Password!';
@@ -137,8 +203,121 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
       ? 'Join ReviewHub to share trusted ratings & reviews'
       : 'Enter your email address to recover account access';
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submittingRef.current) return;
+
+    clearSessionNotice();
+    setErrorBanner(null);
+    setRegisterNotice(null);
+
+    if (isForgot) {
+      setErrorBanner({
+        kind: 'error',
+        message:
+          'Password reset is currently Pending: backend recovery API and free email delivery are not implemented yet.',
+      });
+      return;
+    }
+
+    if (isLogin) {
+      const check = validateLoginSubmission({
+        email,
+        password,
+        turnstileSiteKey: TURNSTILE_SITE_KEY,
+        turnstileToken,
+      });
+
+      if (!check.ok) {
+        setErrorBanner({ kind: 'error', message: check.message });
+        return;
+      }
+
+      submittingRef.current = true;
+      setIsSubmitting(true);
+
+      try {
+        const authenticatedUser = await login(check.payload);
+        if (!isMountedRef.current) return;
+
+        const mappedRole = mapBackendUserRole(authenticatedUser);
+        const destination = resolvePostLoginRedirect(mappedRole, requestedFrom);
+        navigate(destination, { replace: true });
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const classified = classifyAuthError(err);
+        setErrorBanner({
+          kind: classified.isNetworkError ? 'network' : 'error',
+          message: classified.message,
+        });
+        setTurnstileToken('');
+        setTurnstileResetSignal((prev) => prev + 1);
+      } finally {
+        submittingRef.current = false;
+        if (isMountedRef.current) {
+          setIsSubmitting(false);
+        }
+      }
+      return;
+    }
+
+    if (isRegister) {
+      const check = validateRegisterSubmission({
+        name,
+        email,
+        password,
+        confirmPassword,
+        termsAccepted,
+        turnstileSiteKey: TURNSTILE_SITE_KEY,
+        turnstileToken,
+      });
+
+      if (!check.ok) {
+        setErrorBanner({ kind: 'error', message: check.message });
+        return;
+      }
+
+      submittingRef.current = true;
+      setIsSubmitting(true);
+
+      try {
+        const result = await register(check.payload);
+        if (!isMountedRef.current) return;
+
+        setPassword('');
+        setConfirmPassword('');
+        setTurnstileToken('');
+        setTurnstileResetSignal((prev) => prev + 1);
+
+        if (result.emailDeliveryAvailable) {
+          setRegisterNotice({
+            emailDeliveryAvailable: true,
+            message: result.notice || 'Account created. Verification email has been sent.',
+          });
+        } else {
+          setRegisterNotice({
+            emailDeliveryAvailable: false,
+            message:
+              result.notice ||
+              'Account created. Email verification is pending, and verification email delivery is not configured yet.',
+          });
+        }
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const classified = classifyAuthError(err);
+        setErrorBanner({
+          kind: classified.isNetworkError ? 'network' : 'error',
+          message: classified.message,
+        });
+        setTurnstileToken('');
+        setTurnstileResetSignal((prev) => prev + 1);
+      } finally {
+        submittingRef.current = false;
+        if (isMountedRef.current) {
+          setIsSubmitting(false);
+        }
+      }
+    }
   };
 
   return (
@@ -257,6 +436,46 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
                     <p className="auth-card__intro">{subtitle}</p>
                   </header>
 
+                  {sessionNotice && (
+                    <div className="auth-status-banner auth-status-banner--warning" role="status">
+                      {sessionNotice}
+                    </div>
+                  )}
+
+                  {isForgot && (
+                    <div className="auth-status-banner auth-status-banner--warning" role="note">
+                      <strong>Pending Feature:</strong> Backend password reset API and email
+                      recovery delivery are not active yet.
+                    </div>
+                  )}
+
+                  {errorBanner && (
+                    <div className="auth-status-banner auth-status-banner--error" role="alert">
+                      <strong>
+                        {errorBanner.kind === 'network' ? 'Connection Error:' : 'Action Failed:'}
+                      </strong>{' '}
+                      {errorBanner.message}
+                    </div>
+                  )}
+
+                  {registerNotice && (
+                    <div
+                      className={`auth-status-banner ${
+                        registerNotice.emailDeliveryAvailable
+                          ? 'auth-status-banner--info'
+                          : 'auth-status-banner--warning'
+                      }`}
+                      role="status"
+                    >
+                      <strong>
+                        {registerNotice.emailDeliveryAvailable
+                          ? 'Account Created:'
+                          : 'Account Created (Email Delivery Not Configured):'}
+                      </strong>{' '}
+                      {registerNotice.message}
+                    </div>
+                  )}
+
                   <form className="auth-form" onSubmit={handleSubmit}>
                     {isRegister && (
                       <div className="auth-field">
@@ -274,6 +493,9 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
                             type="text"
                             placeholder="Full Name"
                             autoComplete="name"
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            disabled={isSubmitting}
                             required
                           />
                         </div>
@@ -295,6 +517,9 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
                           type="email"
                           placeholder="Email Address"
                           autoComplete="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          disabled={isSubmitting}
                           required
                         />
                       </div>
@@ -317,6 +542,9 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
                             placeholder="Password"
                             autoComplete={isLogin ? 'current-password' : 'new-password'}
                             minLength={8}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            disabled={isSubmitting}
                             required
                           />
                           <button
@@ -348,6 +576,9 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
                             placeholder="Confirm Password"
                             autoComplete="new-password"
                             minLength={8}
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            disabled={isSubmitting}
                             required
                           />
                           <button
@@ -365,7 +596,7 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
                     {isLogin && (
                       <div className="auth-form-row">
                         <label className="auth-check">
-                          <input type="checkbox" name="remember" />
+                          <input type="checkbox" name="remember" disabled={isSubmitting} />
                           <span>Remember Me</span>
                         </label>
                         <Link className="auth-text-link" to="/forgot-password">
@@ -376,7 +607,14 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
 
                     {isRegister && (
                       <label className="auth-check auth-terms-check">
-                        <input type="checkbox" name="terms" required />
+                        <input
+                          type="checkbox"
+                          name="terms"
+                          checked={termsAccepted}
+                          onChange={(e) => setTermsAccepted(e.target.checked)}
+                          disabled={isSubmitting}
+                          required
+                        />
                         <span>
                           I agree to the <Link className="auth-text-link" to="/terms">Terms</Link>{' '}
                           and <Link className="auth-text-link" to="/privacy">Privacy Policy</Link>.
@@ -384,11 +622,31 @@ export default function AuthFoundationPage({ mode }: AuthFoundationPageProps) {
                       </label>
                     )}
 
-                    <button className="auth-submit" type="submit">
+                    {!isForgot && (
+                      <TurnstileWidget
+                        siteKey={TURNSTILE_SITE_KEY}
+                        resetSignal={turnstileResetSignal}
+                        onTokenChange={setTurnstileToken}
+                      />
+                    )}
+
+                    <button
+                      className="auth-submit"
+                      type="submit"
+                      disabled={isSubmitting || isForgot}
+                    >
                       <span className="auth-submit__content">
                         <LoginActionIcon />
                         <span>
-                          {isLogin ? 'Login' : isRegister ? 'Register' : 'Continue'}
+                          {isSubmitting
+                            ? isLogin
+                              ? 'Logging in...'
+                              : 'Creating Account...'
+                            : isLogin
+                              ? 'Login'
+                              : isRegister
+                                ? 'Register'
+                                : 'Recovery Pending'}
                         </span>
                       </span>
                       <span className="auth-submit__stripes" aria-hidden="true" />
