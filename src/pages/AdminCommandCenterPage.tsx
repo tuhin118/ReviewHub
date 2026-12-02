@@ -84,7 +84,14 @@ export default function AdminCommandCenterPage({
     isUiPreview ? { status: 'preview' } : { status: 'loading' },
   );
 
-  const { user, logout, isLoggingOut, markSessionExpired } = useAuth();
+  const {
+    user,
+    logout,
+    isLoggingOut,
+    logoutError,
+    clearLogoutError,
+    markSessionExpired,
+  } = useAuth();
   const navigate = useNavigate();
 
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -223,7 +230,7 @@ export default function AdminCommandCenterPage({
       setProfileMenuOpen(false);
       navigate('/login', { replace: true });
     } catch {
-      setToastMessage('Network error while logging out. Please try again.');
+      // AuthContext retains active session and exposes safe logoutError feedback
     }
   };
 
@@ -234,6 +241,12 @@ export default function AdminCommandCenterPage({
         .map((part) => part[0]?.toUpperCase() ?? '')
         .join('') || 'AD'
     : 'OP';
+
+  const logoutErrorHeading = logoutError
+    ? logoutError.isNetworkError
+      ? 'Network Error:'
+      : `Logout Failed (${logoutError.code}):`
+    : '';
 
   const renderSidebarNavigation = (isMobileDrawer: boolean) => (
     <div className="adm-nav-scroll">
@@ -452,6 +465,14 @@ export default function AdminCommandCenterPage({
                         label={user ? 'AUTHENTICATED' : 'UI PREVIEW'}
                       />
                     </div>
+                    {logoutError && (
+                      <div className="nav-logout-alert--inline" role="alert">
+                        <span>
+                          <strong>{logoutErrorHeading}</strong> {logoutError.message} Your session
+                          is still active.
+                        </span>
+                      </div>
+                    )}
                     <div className="adm-popover__actions">
                       <button
                         type="button"
@@ -479,7 +500,11 @@ export default function AdminCommandCenterPage({
                             void handleLogout();
                           }}
                         >
-                          {isLoggingOut ? 'Logging out...' : 'Logout'}
+                          {isLoggingOut
+                            ? 'Logging out...'
+                            : logoutError
+                              ? 'Retry Logout'
+                              : 'Logout'}
                         </button>
                       )}
                     </div>
@@ -507,6 +532,35 @@ export default function AdminCommandCenterPage({
                   : 'Dashboard counts fetch live from /api/v1/admin/foundation-status. Activity charts, approval queues, and all other module tables remain Static Demo Data until their endpoints are implemented.'}
               </span>
             </div>
+
+            {logoutError && (
+              <div className="adm-toast adm-toast--error" role="alert">
+                <span>
+                  <strong>{logoutErrorHeading}</strong> {logoutError.message} Your admin session is
+                  still active.
+                </span>
+                <div className="nav-logout-alert__actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isLoggingOut}
+                    onClick={() => {
+                      void handleLogout();
+                    }}
+                  >
+                    {isLoggingOut ? 'Retrying...' : 'Retry Logout'}
+                  </button>
+                  <button
+                    type="button"
+                    className="adm-toast__close"
+                    aria-label="Dismiss logout error"
+                    onClick={clearLogoutError}
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            )}
 
             {toastMessage && (
               <div className="adm-toast" role="status" aria-live="polite">
