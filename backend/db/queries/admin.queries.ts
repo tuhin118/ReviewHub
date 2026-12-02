@@ -1,12 +1,44 @@
-import type { D1Client } from '../client';
+import type { D1Client, SqlParam } from '../client';
+
+export type AdminUsersDbReader = Pick<D1Client, 'queryFirst' | 'queryAll'>;
 
 export interface AdminPermissionRow {
   code: string;
   module_key: string;
 }
 
+export interface DbAdminUserListRow {
+  id: string;
+  name: string;
+  username: string;
+  email: string;
+  role: 'user' | 'admin';
+  is_publisher: number;
+  email_verified: number;
+  account_status: 'active' | 'disabled';
+  locked_until: string | null;
+  created_at: string;
+}
+
+export interface DbUserAdminRoleRow {
+  user_id: string;
+  role_id: string;
+  slug: string;
+  name: string;
+}
+
+export interface AdminUsersQueryInput {
+  searchLike: string | null;
+  role: 'all' | 'user' | 'admin';
+  publisher: 'all' | 'true' | 'false';
+  status: 'all' | 'active' | 'disabled';
+  verified: 'all' | 'true' | 'false';
+  limit: number;
+  offset: number;
+}
+
 export async function getUserPermissionCodes(
-  db: D1Client,
+  db: AdminUsersDbReader,
   userId: string,
 ): Promise<string[]> {
   const rows = await db.queryAll<AdminPermissionRow>(
@@ -20,7 +52,7 @@ export async function getUserPermissionCodes(
   return rows.map((row) => row.code);
 }
 
-export async function getPhase1FoundationCounts(db: D1Client): Promise<{
+export async function getPhase1FoundationCounts(db: AdminUsersDbReader): Promise<{
   users: number;
   categories: number;
   listings: number;
@@ -53,4 +85,95 @@ export async function getPhase1FoundationCounts(db: D1Client): Promise<{
     activeBans: bansRow?.cnt ?? 0,
     permissionsSeeded: permsRow?.cnt ?? 0,
   };
+}
+
+function buildAdminUsersWhereClause(input: AdminUsersQueryInput): {
+  whereSql: string;
+  params: SqlParam[];
+} {
+  const conditions: string[] = [];
+  const params: SqlParam[] = [];
+
+  if (input.searchLike !== null) {
+    conditions.push(
+      `(LOWER(u.name) LIKE ? ESCAPE '\\' OR LOWER(u.username) LIKE ? ESCAPE '\\' OR LOWER(u.email) LIKE ? ESCAPE '\\')`,
+    );
+    params.push(input.searchLike, input.searchLike, input.searchLike);
+  }
+
+  if (input.role !== 'all') {
+    conditions.push('u.role = ?');
+    params.push(input.role);
+  }
+
+  if (input.publisher !== 'all') {
+    conditions.push('u.is_publisher = ?');
+    params.push(input.publisher === 'true' ? 1 : 0);
+  }
+
+  if (input.status !== 'all') {
+    conditions.push('u.account_status = ?');
+    params.push(input.status);
+  }
+
+  if (input.verified !== 'all') {
+    conditions.push('u.email_verified = ?');
+    params.push(input.verified === 'true' ? 1 : 0);
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  return { whereSql, params };
+}
+
+export async function listAdminUsersPage(
+  db: AdminUsersDbReader,
+  input: AdminUsersQueryInput,
+): Promise<{ rows: DbAdminUserListRow[]; total: number }> {
+  const { whereSql, params } = buildAdminUsersWhereClause(input);
+
+  const [countRow, rows] = await Promise.all([
+    db.queryFirst<{ total: number }>(
+      `SELECT COUNT(*) AS total FROM users u ${whereSql}`,
+      params,
+    ),
+    db.queryAll<DbAdminUserListRow>(
+      `SELECT u.id,
+              u.name,
+              u.username,
+              u.email,
+              u.role,
+              u.is_publisher,
+              u.email_verified,
+              u.account_status,
+              u.locked_until,
+              u.created_at
+       FROM users u
+       ${whereSql}
+       ORDER BY u.created_at DESC, u.id ASC
+       LIMIT ? OFFSET ?`,
+      [...params, input.limit, input.offset],
+    ),
+  ]);
+
+  return {
+    rows,
+    total: countRow?.total ?? 0,
+  };
+}
+
+export async function listAdminRolesForUserIds(
+  db: AdminUsersDbReader,
+  userIds: readonly string[],
+): Promise<DbUserAdminRoleRow[]> {
+  if (userIds.length === 0) return [];
+  const placeholders = userIds.map(() => '?').join(', ');
+
+  return db.queryAll<DbUserAdminRoleRow>(
+    `SELECT uar.user_id, ar.id AS role_id, ar.slug, ar.name
+     FROM user_admin_roles uar
+     INNER JOIN admin_roles ar ON ar.id = uar.role_id
+     WHERE uar.user_id IN (${placeholders})
+     ORDER BY ar.name ASC`,
+    [...userIds],
+  );
 }
