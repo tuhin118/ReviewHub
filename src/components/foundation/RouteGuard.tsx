@@ -1,92 +1,188 @@
 import { useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
+import { getDefaultRouteForRole, hasRequiredRole } from '../../lib/authLogic';
 import type { UserRole } from '../../types/api';
 
 interface RouteGuardProps {
   requiredRole: Exclude<UserRole, 'guest'>;
-  currentRole?: UserRole;
   allowUiPreview?: boolean;
   children: ReactNode;
 }
 
-const ROLE_LEVEL: Record<UserRole, number> = {
-  guest: 0,
-  user: 1,
-  publisher: 2,
-  admin: 3,
-};
-
 export function RouteGuard({
   requiredRole,
-  currentRole = 'guest',
   allowUiPreview = false,
   children,
 }: RouteGuardProps) {
   const [previewUnlocked, setPreviewUnlocked] = useState(false);
+  const { status, role, error, sessionNotice, refreshSession, logout, isLoggingOut } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
-  if (ROLE_LEVEL[currentRole] >= ROLE_LEVEL[requiredRole]) {
-    return <>{children}</>;
-  }
+  const explicitPreviewRequested = allowUiPreview && searchParams.get('preview') === 'ui';
 
-  if (allowUiPreview && previewUnlocked) {
+  if (status === 'loading') {
     return (
-      <>
-        <div
-          className="container"
-          style={{ paddingTop: '0.85rem' }}
-          role="note"
-          aria-label="Visual UI Preview Disclaimer"
-        >
-          <div className="glass-panel active-filters-bar" style={{ marginBottom: 0 }}>
-            <span className="cyber-badge">VISUAL UI PREVIEW ONLY</span>
-            <span className="section-desc" style={{ fontSize: '0.84rem' }}>
-              Not authenticated or authorized. Static demo layout only — no real data or backend
-              actions are active.
-            </span>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ marginLeft: 'auto' }}
-              onClick={() => setPreviewUnlocked(false)}
-            >
-              Exit UI Preview
-            </button>
+      <section className="foundation-page">
+        <div className="container">
+          <div className="glass-panel glass-panel--elevated foundation-card" role="status" aria-live="polite">
+            <div className="foundation-card__header">
+              <span className="cyber-badge">VERIFYING SESSION</span>
+              <span className="cyber-badge cyber-badge--muted">
+                REQUIRED ROLE: {requiredRole.toUpperCase()}
+              </span>
+            </div>
+            <h1 className="foundation-title">Checking Authentication</h1>
+            <p className="foundation-subtitle">
+              Verifying your active session with the backend server. Protected content remains
+              locked until verification completes.
+            </p>
           </div>
         </div>
-        {children}
-      </>
+      </section>
     );
   }
 
-  return (
-    <section className="foundation-page">
-      <div className="container">
-        <div className="glass-panel glass-panel--elevated foundation-card">
-          <div className="foundation-card__header">
-            <span className="cyber-badge">PROTECTED ROUTE FOUNDATION</span>
-            <span className="cyber-badge cyber-badge--muted">
-              REQUIRED ROLE: {requiredRole.toUpperCase()}
-            </span>
-          </div>
-
-          <h1 className="foundation-title">Authentication Required</h1>
-          <p className="foundation-subtitle">
-            This route requires backend-verified <strong>{requiredRole}</strong> authorization.
-            Server-side authentication and RBAC guards will be implemented in Milestones 2B–2C.
-          </p>
-
-          {allowUiPreview && (
-            <div className="foundation-box">
-              <span className="foundation-box__label">Milestone 2A Design Inspection Notice</span>
-              <p className="section-desc">
-                The UI Preview toggle below is strictly for visual layout inspection. It is NOT
-                authentication or authorization, and does not expose real data or actions.
-              </p>
+  if (status === 'error') {
+    return (
+      <section className="foundation-page">
+        <div className="container">
+          <div className="glass-panel glass-panel--elevated foundation-card" role="alert">
+            <div className="foundation-card__header">
+              <span className="cyber-badge">SESSION CHECK FAILED</span>
+              <span className="cyber-badge cyber-badge--muted">
+                {error?.isNetworkError ? 'NETWORK ERROR' : error?.code ?? 'API ERROR'}
+              </span>
             </div>
-          )}
+            <h1 className="foundation-title">Unable to Verify Session</h1>
+            <p className="foundation-subtitle">
+              {error?.message ?? 'Could not verify session status with the ReviewHub server.'}
+            </p>
+            <div className="foundation-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  void refreshSession();
+                }}
+              >
+                Retry Session Check
+              </button>
+              <Link to="/login" className="btn btn-secondary">
+                Go to Login
+              </Link>
+              <Link to="/" className="btn btn-secondary">
+                Back to Homepage
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
-          <div className="foundation-actions">
-            {allowUiPreview && (
+  if (status === 'authenticated') {
+    if (hasRequiredRole(role, requiredRole)) {
+      return <>{children}</>;
+    }
+
+    const handleLogout = async () => {
+      try {
+        await logout();
+        navigate('/login', { replace: true });
+      } catch {
+        // Error surfaced safely if network fails
+      }
+    };
+
+    return (
+      <section className="foundation-page">
+        <div className="container">
+          <div className="glass-panel glass-panel--elevated foundation-card" role="alert">
+            <div className="foundation-card__header">
+              <span className="cyber-badge">ACCESS DENIED // 403</span>
+              <span className="cyber-badge cyber-badge--muted">
+                CURRENT: {role.toUpperCase()} • REQUIRED: {requiredRole.toUpperCase()}
+              </span>
+            </div>
+            <h1 className="foundation-title">Insufficient Permissions</h1>
+            <p className="foundation-subtitle">
+              Your account is signed in with role <strong>{role}</strong>, which does not have
+              access to this <strong>{requiredRole}</strong> workspace.
+            </p>
+            <div className="foundation-actions">
+              <Link to={getDefaultRouteForRole(role)} className="btn btn-primary">
+                Go to Permitted Workspace
+              </Link>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isLoggingOut}
+                onClick={() => {
+                  void handleLogout();
+                }}
+              >
+                {isLoggingOut ? 'Logging out...' : 'Logout & Switch Account'}
+              </button>
+              <Link to="/" className="btn btn-secondary">
+                Back to Homepage
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (explicitPreviewRequested) {
+    if (previewUnlocked) {
+      return (
+        <>
+          <div
+            className="container"
+            style={{ paddingTop: '0.85rem' }}
+            role="note"
+            aria-label="Visual UI Preview Disclaimer"
+          >
+            <div className="glass-panel active-filters-bar" style={{ marginBottom: 0 }}>
+              <span className="cyber-badge">VISUAL UI PREVIEW ONLY</span>
+              <span className="section-desc" style={{ fontSize: '0.84rem' }}>
+                Not authenticated or authorized. Static demo layout only — no live backend data or
+                protected actions are permitted.
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ marginLeft: 'auto' }}
+                onClick={() => setPreviewUnlocked(false)}
+              >
+                Exit UI Preview
+              </button>
+            </div>
+          </div>
+          {children}
+        </>
+      );
+    }
+
+    return (
+      <section className="foundation-page">
+        <div className="container">
+          <div className="glass-panel glass-panel--elevated foundation-card">
+            <div className="foundation-card__header">
+              <span className="cyber-badge">VISUAL UI PREVIEW GATE</span>
+              <span className="cyber-badge cyber-badge--muted">
+                NOT AUTHENTICATED • DEMO ONLY
+              </span>
+            </div>
+            <h1 className="foundation-title">Visual Layout Preview Only</h1>
+            <p className="foundation-subtitle">
+              UI Preview is strictly for inspecting layout and design. It does NOT grant
+              authentication, backend permissions, or access to live protected data.
+            </p>
+            <div className="foundation-actions">
               <button
                 type="button"
                 className="btn btn-primary"
@@ -94,16 +190,27 @@ export function RouteGuard({
               >
                 Open Visual UI Preview (Not Auth — Demo Only)
               </button>
-            )}
-            <Link to="/login" className="btn btn-secondary">
-              Go to Login Route
-            </Link>
-            <Link to="/" className="btn btn-secondary">
-              Back to Homepage
-            </Link>
+              <Link to="/login" className="btn btn-secondary">
+                Go to Login
+              </Link>
+              <Link to="/" className="btn btn-secondary">
+                Back to Homepage
+              </Link>
+            </div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
+    );
+  }
+
+  return (
+    <Navigate
+      to="/login"
+      replace
+      state={{
+        from: `${location.pathname}${location.search}`,
+        sessionExpired: Boolean(sessionNotice),
+      }}
+    />
   );
 }
