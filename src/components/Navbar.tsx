@@ -16,7 +16,16 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
   const location = useLocation();
   const navigate = useNavigate();
 
-  const { status, user, role, logout, isLoggingOut } = useAuth();
+  const {
+    status,
+    user,
+    role,
+    logout,
+    isLoggingOut,
+    logoutError,
+    clearLogoutError,
+  } = useAuth();
+
   const isAuthenticated = status === 'authenticated' && user !== null;
   const workspacePath = getDefaultRouteForRole(role);
   const workspaceLabel =
@@ -24,7 +33,8 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
 
   useEffect(() => {
     setDrawerOpen(false);
-  }, [location.pathname]);
+    clearLogoutError();
+  }, [location.pathname, clearLogoutError]);
 
   useEffect(() => {
     if (!drawerOpen) {
@@ -111,7 +121,7 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
       setDrawerOpen(false);
       navigate('/login', { replace: true });
     } catch {
-      // Keeps current state so user can retry safely
+      // AuthContext retains active session and exposes safe logoutError feedback
     }
   };
 
@@ -124,6 +134,12 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
       : isAuthenticated
         ? `${role.toUpperCase()} ACCESS`
         : 'GUEST ACCESS';
+
+  const logoutErrorHeading = logoutError
+    ? logoutError.isNetworkError
+      ? 'Network Error:'
+      : `Logout Failed (${logoutError.code}):`
+    : '';
 
   return (
     <>
@@ -215,6 +231,36 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
             </button>
           </div>
         </div>
+
+        {logoutError && !drawerOpen && (
+          <div className="nav-logout-alert" role="alert">
+            <div className="container nav-logout-alert__inner">
+              <span>
+                <strong>{logoutErrorHeading}</strong> {logoutError.message} Your session is still
+                active.
+              </span>
+              <div className="nav-logout-alert__actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={isLoggingOut}
+                  onClick={() => {
+                    void handleLogout();
+                  }}
+                >
+                  {isLoggingOut ? 'Retrying...' : 'Retry Logout'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={clearLogoutError}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
       {drawerOpen && (
@@ -324,6 +370,34 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
                 </>
               )}
             </div>
+
+            {logoutError && (
+              <div className="nav-logout-alert--inline" role="alert">
+                <div>
+                  <strong>{logoutErrorHeading}</strong> {logoutError.message} Your session is still
+                  active.
+                </div>
+                <div className="nav-logout-alert__actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isLoggingOut}
+                    onClick={() => {
+                      void handleLogout();
+                    }}
+                  >
+                    {isLoggingOut ? 'Retrying...' : 'Retry Logout'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={clearLogoutError}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="mobile-drawer__footer">
               {isAuthenticated ? (
