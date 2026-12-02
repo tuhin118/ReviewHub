@@ -108,3 +108,46 @@ export interface AdminFoundationStatusData {
   counts: AdminFoundationCounts;
   modules: AdminModuleReadiness[];
 }
+
+export interface AdminUserRoleTag {
+  id: string;
+  slug: string;
+  name: string;
+}
+
+export interface AdminUserListItem {
+  id: string;
+  name: string;
+  username: string;
+  emailMasked: string;
+  role: BackendAuthRole;
+  isPublisher: boolean;
+  emailVerified: boolean;
+  accountStatus: 'active' | 'disabled';
+  isLocked: boolean;
+  createdAt: string;
+  adminRoles: AdminUserRoleTag[];
+}
+
+export interface AdminUsersPagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
+export interface AdminUsersFilters {
+  search: string;
+  role: 'all' | 'user' | 'admin';
+  publisher: 'all' | 'true' | 'false';
+  status: 'all' | 'active' | 'disabled';
+  verified: 'all' | 'true' | 'false';
+}
+
+export interface AdminUsersListData {
+  items: AdminUserListItem[];
+  pagination: AdminUsersPagination;
+  filters: AdminUsersFilters;
+}
