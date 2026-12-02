@@ -243,8 +243,11 @@ export function classifyAuthError(error: unknown): AuthErrorInfo {
   };
 }
 
+export type AuthSnapshotListener = (snapshot: AuthSessionSnapshot) => void;
+
 export interface AuthSessionController {
   getSnapshot: () => AuthSessionSnapshot;
+  subscribe: (listener: AuthSnapshotListener) => () => void;
   refreshSession: () => Promise<AuthSessionSnapshot>;
   login: (payload: AuthLoginRequest) => Promise<AuthUser>;
   register: (payload: AuthRegisterRequest) => Promise<AuthRegisterData>;
@@ -262,56 +265,96 @@ export function createAuthSessionController(requestFn: AuthRequestFn): AuthSessi
     sessionNotice: null,
   };
 
+  const listeners = new Set<AuthSnapshotListener>();
+
+  // Generation & sequence guards prevent stale session responses from overwriting newer login/logout state
+  let authGeneration = 0;
+  let refreshSeq = 0;
   let inFlightRefresh: Promise<AuthSessionSnapshot> | null = null;
+  let inFlightRefreshSeq = 0;
+  let inFlightRefreshGen = -1;
   let inFlightMutation = false;
 
+  const setSnapshot = (next: AuthSessionSnapshot) => {
+    snapshot = next;
+    for (const listener of listeners) {
+      listener(snapshot);
+    }
+  };
+
+  const subscribe = (listener: AuthSnapshotListener): (() => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+
   const refreshSession = (): Promise<AuthSessionSnapshot> => {
-    if (inFlightRefresh) {
+    if (inFlightRefresh && inFlightRefreshGen === authGeneration) {
       return inFlightRefresh;
     }
 
-    snapshot = {
-      ...snapshot,
-      status: 'loading',
-      error: null,
-    };
+    const expectedGen = authGeneration;
+    const seq = ++refreshSeq;
 
-    inFlightRefresh = (async () => {
+    if (snapshot.status !== 'loading' || snapshot.error !== null) {
+      setSnapshot({
+        ...snapshot,
+        status: 'loading',
+        error: null,
+      });
+    }
+
+    inFlightRefreshGen = expectedGen;
+    inFlightRefreshSeq = seq;
+
+    const task = (async () => {
       try {
         const res = await requestFn<AuthSessionData>('/auth/session', { method: 'GET' });
+        if (expectedGen !== authGeneration || seq !== refreshSeq) {
+          return snapshot;
+        }
+
         if (res.data.authenticated && res.data.user) {
-          snapshot = {
+          setSnapshot({
             status: 'authenticated',
             user: res.data.user,
             role: mapBackendUserRole(res.data.user),
             error: null,
             sessionNotice: null,
-          };
+          });
         } else {
-          snapshot = {
+          setSnapshot({
             status: 'unauthenticated',
             user: null,
             role: 'guest',
             error: null,
             sessionNotice: snapshot.sessionNotice,
-          };
+          });
         }
       } catch (error) {
-        snapshot = {
+        if (expectedGen !== authGeneration || seq !== refreshSeq) {
+          return snapshot;
+        }
+
+        setSnapshot({
           status: 'error',
           user: null,
           role: 'guest',
           error: classifyAuthError(error),
           sessionNotice: null,
-        };
+        });
       } finally {
-        inFlightRefresh = null;
+        if (inFlightRefreshSeq === seq) {
+          inFlightRefresh = null;
+        }
       }
 
       return snapshot;
     })();
 
-    return inFlightRefresh;
+    inFlightRefresh = task;
+    return task;
   };
 
   const login = async (payload: AuthLoginRequest): Promise<AuthUser> => {
@@ -331,13 +374,16 @@ export function createAuthSessionController(requestFn: AuthRequestFn): AuthSessi
       });
 
       const loggedInUser = res.data.user;
-      snapshot = {
+      authGeneration += 1;
+      inFlightRefresh = null;
+
+      setSnapshot({
         status: 'authenticated',
         user: loggedInUser,
         role: mapBackendUserRole(loggedInUser),
         error: null,
         sessionNotice: null,
-      };
+      });
       return loggedInUser;
     } finally {
       inFlightMutation = false;
@@ -377,13 +423,18 @@ export function createAuthSessionController(requestFn: AuthRequestFn): AuthSessi
     inFlightMutation = true;
     try {
       await requestFn<AuthLogoutData>('/auth/logout', { method: 'POST' });
-      snapshot = {
+
+      // Only clear local session after backend confirms logout
+      authGeneration += 1;
+      inFlightRefresh = null;
+
+      setSnapshot({
         status: 'unauthenticated',
         user: null,
         role: 'guest',
         error: null,
         sessionNotice: null,
-      };
+      });
     } finally {
       inFlightMutation = false;
     }
@@ -392,26 +443,33 @@ export function createAuthSessionController(requestFn: AuthRequestFn): AuthSessi
   const markSessionExpired = (
     message = 'Your session has expired. Please log in again.',
   ): AuthSessionSnapshot => {
-    snapshot = {
+    authGeneration += 1;
+    inFlightRefresh = null;
+
+    setSnapshot({
       status: 'unauthenticated',
       user: null,
       role: 'guest',
       error: null,
       sessionNotice: message,
-    };
+    });
     return snapshot;
   };
 
   const clearSessionNotice = (): AuthSessionSnapshot => {
-    snapshot = {
+    if (snapshot.sessionNotice === null) {
+      return snapshot;
+    }
+    setSnapshot({
       ...snapshot,
       sessionNotice: null,
-    };
+    });
     return snapshot;
   };
 
   return {
     getSnapshot: () => snapshot,
+    subscribe,
     refreshSession,
     login,
     register,
