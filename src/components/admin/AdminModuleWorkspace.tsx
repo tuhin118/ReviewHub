@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ADMIN_APPS,
@@ -22,7 +22,9 @@ import {
   ADMIN_WEEKLY_ACTIVITY,
   type AdminModuleId,
 } from '../../data/adminDemoData';
+import { ApiClientError, apiRequest } from '../../lib/apiClient';
 import type { AdminFoundationStatusState } from '../../pages/AdminCommandCenterPage';
+import type { AdminUsersListData } from '../../types/api';
 import {
   AdminEmptyState,
   AdminGlassPanel,
@@ -41,6 +43,22 @@ interface AdminModuleWorkspaceProps {
   onPreviewAction: (actionLabel: string) => void;
 }
 
+type AdminUsersFetchState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | {
+      status: 'error';
+      code: string;
+      httpStatus: number;
+      message: string;
+      requestId?: string;
+    }
+  | {
+      status: 'success';
+      data: AdminUsersListData;
+      requestId: string;
+    };
+
 const LOADING_KPI_LABELS = [
   'Total Users',
   'Categories',
@@ -50,6 +68,8 @@ const LOADING_KPI_LABELS = [
   'Active Bans',
   'Seeded Admin Permissions',
 ] as const;
+
+const USERS_PAGE_LIMIT = 20;
 
 export function AdminModuleWorkspace({
   activeModule,
@@ -61,7 +81,6 @@ export function AdminModuleWorkspace({
   onPreviewAction,
 }: AdminModuleWorkspaceProps) {
   const [localSearch, setLocalSearch] = useState('');
-  const [userRoleFilter, setUserRoleFilter] = useState<string>('All');
   const [publisherTab, setPublisherTab] = useState<string>('All');
   const [listingStatusFilter, setListingStatusFilter] = useState<string>('All');
   const [reviewStatusFilter, setReviewStatusFilter] = useState<string>('All');
@@ -79,6 +98,106 @@ export function AdminModuleWorkspace({
   const [maintenancePreview, setMaintenancePreview] = useState(false);
   const [densityMode, setDensityMode] = useState<'compact' | 'comfortable'>('comfortable');
 
+  // Task B1: Live User Management State
+  const [usersSearchInput, setUsersSearchInput] = useState('');
+  const [usersSearchApplied, setUsersSearchApplied] = useState('');
+  const [usersRoleFilter, setUsersRoleFilter] = useState<'all' | 'user' | 'admin'>('all');
+  const [usersPublisherFilter, setUsersPublisherFilter] = useState<'all' | 'true' | 'false'>('all');
+  const [usersStatusFilter, setUsersStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
+  const [usersVerifiedFilter, setUsersVerifiedFilter] = useState<'all' | 'true' | 'false'>('all');
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersState, setUsersState] = useState<AdminUsersFetchState>({ status: 'idle' });
+
+  const isMountedRef = useRef(true);
+  const usersRequestSeqRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const trimmed = usersSearchInput.trim();
+    if (trimmed === usersSearchApplied) return;
+
+    const timer = window.setTimeout(() => {
+      setUsersSearchApplied(trimmed);
+      setUsersPage(1);
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [usersSearchInput, usersSearchApplied]);
+
+  const loadLiveUsers = useCallback(async () => {
+    if (activeModule !== 'user_management' || foundationState.status === 'preview') {
+      return;
+    }
+
+    const requestSeq = usersRequestSeqRef.current + 1;
+    usersRequestSeqRef.current = requestSeq;
+    setUsersState({ status: 'loading' });
+
+    const params = new URLSearchParams({
+      page: String(usersPage),
+      limit: String(USERS_PAGE_LIMIT),
+    });
+
+    if (usersSearchApplied) params.set('search', usersSearchApplied);
+    if (usersRoleFilter !== 'all') params.set('role', usersRoleFilter);
+    if (usersPublisherFilter !== 'all') params.set('publisher', usersPublisherFilter);
+    if (usersStatusFilter !== 'all') params.set('status', usersStatusFilter);
+    if (usersVerifiedFilter !== 'all') params.set('verified', usersVerifiedFilter);
+
+    try {
+      const response = await apiRequest<AdminUsersListData>(`/admin/users?${params.toString()}`);
+      if (!isMountedRef.current || usersRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      setUsersState({
+        status: 'success',
+        data: response.data,
+        requestId: response.requestId,
+      });
+    } catch (error) {
+      if (!isMountedRef.current || usersRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      if (error instanceof ApiClientError) {
+        setUsersState({
+          status: 'error',
+          code: error.code,
+          httpStatus: error.status,
+          message: error.message,
+          requestId: error.requestId,
+        });
+        return;
+      }
+      setUsersState({
+        status: 'error',
+        code: 'REQUEST_FAILED',
+        httpStatus: 0,
+        message: 'Unable to load users from the backend API.',
+      });
+    }
+  }, [
+    activeModule,
+    foundationState.status,
+    usersPage,
+    usersSearchApplied,
+    usersRoleFilter,
+    usersPublisherFilter,
+    usersStatusFilter,
+    usersVerifiedFilter,
+  ]);
+
+  useEffect(() => {
+    if (activeModule === 'user_management' && foundationState.status !== 'preview') {
+      void loadLiveUsers();
+    }
+  }, [activeModule, foundationState.status, loadLiveUsers]);
+
   const meta = useMemo(
     () => ADMIN_MODULES.find((m) => m.id === activeModule) ?? ADMIN_MODULES[0],
     [activeModule],
@@ -86,16 +205,6 @@ export function AdminModuleWorkspace({
 
   const normalizedLocal = localSearch.trim().toLowerCase();
   const normalizedGlobal = globalSearch.trim().toLowerCase();
-
-  const filteredUsers = useMemo(() => {
-    return ADMIN_USERS.filter((u) => {
-      if (userRoleFilter !== 'All' && u.role !== userRoleFilter) return false;
-      if (!normalizedLocal) return true;
-      return `${u.name} ${u.username} ${u.role} ${u.status}`
-        .toLowerCase()
-        .includes(normalizedLocal);
-    });
-  }, [userRoleFilter, normalizedLocal]);
 
   const filteredPublishers = useMemo(() => {
     return ADMIN_PUBLISHERS.filter((p) => {
@@ -247,7 +356,6 @@ export function AdminModuleWorkspace({
 
   const resetLocalFilters = () => {
     setLocalSearch('');
-    setUserRoleFilter('All');
     setPublisherTab('All');
     setListingStatusFilter('All');
     setReviewStatusFilter('All');
@@ -257,6 +365,29 @@ export function AdminModuleWorkspace({
     setSupportStatusFilter('All');
     setDomainFilter('All');
   };
+
+  const resetUsersFilters = () => {
+    setUsersSearchInput('');
+    setUsersSearchApplied('');
+    setUsersRoleFilter('all');
+    setUsersPublisherFilter('all');
+    setUsersStatusFilter('all');
+    setUsersVerifiedFilter('all');
+    setUsersPage(1);
+  };
+
+  const handleUsersSearchSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    setUsersSearchApplied(usersSearchInput.trim());
+    setUsersPage(1);
+  };
+
+  const hasActiveUsersFilter =
+    usersSearchApplied.length > 0 ||
+    usersRoleFilter !== 'all' ||
+    usersPublisherFilter !== 'all' ||
+    usersStatusFilter !== 'all' ||
+    usersVerifiedFilter !== 'all';
 
   return (
     <div className="adm-workspace">
@@ -573,93 +704,298 @@ export function AdminModuleWorkspace({
       )}
 
       {activeModule === 'user_management' && (
-        <AdminGlassPanel title="Registered Users Directory (Demo)" badge={`${filteredUsers.length} SHOWN`}>
-          <div className="adm-toolbar">
-            <input
-              type="search"
-              className="adm-input"
-              value={localSearch}
-              onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="Filter users by name, handle, or role..."
-              aria-label="Filter demo users"
-            />
-            <div className="adm-tabs" role="tablist" aria-label="Filter users by role">
-              {['All', 'User', 'Verified Publisher', 'Moderator'].map((role) => (
-                <button
-                  key={role}
-                  type="button"
-                  className={`adm-tab ${userRoleFilter === role ? 'adm-tab--active' : ''}`}
-                  onClick={() => setUserRoleFilter(role)}
-                >
-                  {role}
-                </button>
-              ))}
+        <AdminGlassPanel
+          title="Registered Users Directory"
+          subtitle="Source: GET /api/v1/admin/users (Cloudflare D1)"
+          badge={
+            foundationState.status === 'preview'
+              ? 'UI PREVIEW ONLY'
+              : usersState.status === 'success'
+                ? 'LIVE D1 DATA'
+                : usersState.status === 'loading'
+                  ? 'LOADING'
+                  : usersState.status === 'error'
+                    ? 'API ERROR'
+                    : 'LIVE API'
+          }
+          actions={
+            foundationState.status !== 'preview' ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={usersState.status === 'loading'}
+                onClick={() => {
+                  void loadLiveUsers();
+                }}
+              >
+                {usersState.status === 'loading' ? 'Loading...' : 'Refresh Users'}
+              </button>
+            ) : (
+              <Link to="/login" className="btn btn-primary">
+                Login as Admin
+              </Link>
+            )
+          }
+        >
+          {foundationState.status === 'preview' ? (
+            <div className="adm-empty" role="note">
+              <AdminStatusBadge tone="warn" label="NOT AUTHENTICATED // UI PREVIEW" />
+              <p className="adm-empty__title">Live User Directory Disabled in UI Preview</p>
+              <p className="adm-empty__desc">
+                Viewing registered users requires an authenticated Administrator session with{' '}
+                <code>module.users</code> permission.
+              </p>
+              <Link to="/login" className="btn btn-primary">
+                Go to Login
+              </Link>
             </div>
-          </div>
-
-          {filteredUsers.length === 0 ? (
-            <AdminEmptyState
-              title="No matching demo users"
-              message="Try clearing your search or role filter."
-              onReset={resetLocalFilters}
-            />
           ) : (
-            <div className="adm-table-wrap">
-              <table className="adm-table">
-                <thead>
-                  <tr>
-                    <th>User</th>
-                    <th>Role</th>
-                    <th>Email State</th>
-                    <th>Status</th>
-                    <th>Preview Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredUsers.map((u) => (
-                    <tr key={u.id}>
-                      <td>
-                        <strong>{u.name}</strong>
-                        <div className="adm-table__sub">
-                          @{u.username} • {u.emailPreview}
-                        </div>
-                      </td>
-                      <td>{u.role}</td>
-                      <td>
-                        <AdminStatusBadge
-                          tone={u.emailVerified ? 'ok' : 'warn'}
-                          label={u.emailVerified ? 'Verified' : 'Unverified'}
-                        />
-                      </td>
-                      <td>
-                        <AdminStatusBadge
-                          tone={u.status === 'Active' ? 'ok' : 'warn'}
-                          label={u.status}
-                        />
-                      </td>
-                      <td>
-                        <div className="adm-row-btns">
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => onPreviewAction(`Inspect user ${u.username}`)}
-                          >
-                            Inspect
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => onPreviewAction(`Revoke sessions (${u.username})`)}
-                          >
-                            Revoke Sessions
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <>
+              <form className="adm-toolbar" onSubmit={handleUsersSearchSubmit}>
+                <div className="adm-row-btns" style={{ flex: '1 1 280px' }}>
+                  <input
+                    type="search"
+                    className="adm-input"
+                    value={usersSearchInput}
+                    onChange={(e) => setUsersSearchInput(e.target.value)}
+                    placeholder="Search by name, username, or email..."
+                    aria-label="Search registered users"
+                    maxLength={100}
+                  />
+                  <button type="submit" className="btn btn-secondary">
+                    Search
+                  </button>
+                  {hasActiveUsersFilter && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={resetUsersFilters}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <div className="adm-row-btns">
+                  <select
+                    className="adm-select"
+                    aria-label="Filter by account role"
+                    value={usersRoleFilter}
+                    onChange={(e) => {
+                      setUsersRoleFilter(e.target.value as 'all' | 'user' | 'admin');
+                      setUsersPage(1);
+                    }}
+                  >
+                    <option value="all">Role: All</option>
+                    <option value="user">Role: User</option>
+                    <option value="admin">Role: Admin</option>
+                  </select>
+
+                  <select
+                    className="adm-select"
+                    aria-label="Filter by publisher flag"
+                    value={usersPublisherFilter}
+                    onChange={(e) => {
+                      setUsersPublisherFilter(e.target.value as 'all' | 'true' | 'false');
+                      setUsersPage(1);
+                    }}
+                  >
+                    <option value="all">Publisher: All</option>
+                    <option value="true">Verified Publisher</option>
+                    <option value="false">Non-Publisher</option>
+                  </select>
+
+                  <select
+                    className="adm-select"
+                    aria-label="Filter by account status"
+                    value={usersStatusFilter}
+                    onChange={(e) => {
+                      setUsersStatusFilter(e.target.value as 'all' | 'active' | 'disabled');
+                      setUsersPage(1);
+                    }}
+                  >
+                    <option value="all">Status: All</option>
+                    <option value="active">Active</option>
+                    <option value="disabled">Disabled</option>
+                  </select>
+
+                  <select
+                    className="adm-select"
+                    aria-label="Filter by email verification"
+                    value={usersVerifiedFilter}
+                    onChange={(e) => {
+                      setUsersVerifiedFilter(e.target.value as 'all' | 'true' | 'false');
+                      setUsersPage(1);
+                    }}
+                  >
+                    <option value="all">Email: All</option>
+                    <option value="true">Verified Email</option>
+                    <option value="false">Unverified Email</option>
+                  </select>
+                </div>
+              </form>
+
+              {usersState.status === 'loading' && (
+                <div className="adm-empty" role="status" aria-live="polite">
+                  <AdminStatusBadge tone="info" label="LOADING" />
+                  <p className="adm-empty__title">Loading registered users...</p>
+                  <p className="adm-empty__desc">
+                    Querying Cloudflare D1 via /api/v1/admin/users.
+                  </p>
+                </div>
+              )}
+
+              {usersState.status === 'error' && (
+                <div className="adm-empty" role="alert">
+                  <AdminStatusBadge
+                    tone="danger"
+                    label={
+                      usersState.httpStatus > 0
+                        ? `HTTP ${usersState.httpStatus} • ${usersState.code}`
+                        : usersState.code
+                    }
+                  />
+                  <p className="adm-empty__title">{usersState.message}</p>
+                  <p className="adm-empty__desc">
+                    {usersState.httpStatus === 401 || usersState.httpStatus === 403
+                      ? 'Requires an authenticated Administrator session with module.users permission.'
+                      : 'Could not retrieve users from the backend API.'}
+                    {usersState.requestId ? ` (Request ID: ${usersState.requestId})` : ''}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      void loadLiveUsers();
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {usersState.status === 'success' && usersState.data.items.length === 0 && (
+                <AdminEmptyState
+                  title="No users found"
+                  message={
+                    hasActiveUsersFilter
+                      ? 'No registered accounts matched your search or filter criteria.'
+                      : 'No users exist in the database yet.'
+                  }
+                  onReset={hasActiveUsersFilter ? resetUsersFilters : undefined}
+                />
+              )}
+
+              {usersState.status === 'success' && usersState.data.items.length > 0 && (
+                <>
+                  <div className="adm-table-wrap">
+                    <table className="adm-table">
+                      <thead>
+                        <tr>
+                          <th>User</th>
+                          <th>Role &amp; RBAC</th>
+                          <th>Email State</th>
+                          <th>Account Status</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {usersState.data.items.map((u) => (
+                          <tr key={u.id}>
+                            <td>
+                              <strong>{u.name}</strong>
+                              <div className="adm-table__sub">
+                                @{u.username} • {u.emailMasked}
+                              </div>
+                              <div className="adm-table__sub">
+                                Joined: {u.createdAt.slice(0, 10)}
+                              </div>
+                            </td>
+                            <td>
+                              <div className="adm-row-btns">
+                                <AdminStatusBadge
+                                  tone={u.role === 'admin' ? 'info' : 'ok'}
+                                  label={u.role === 'admin' ? 'Admin' : 'User'}
+                                />
+                                {u.isPublisher && (
+                                  <AdminStatusBadge tone="info" label="Publisher" />
+                                )}
+                                {u.adminRoles.map((ar) => (
+                                  <AdminStatusBadge
+                                    key={ar.id}
+                                    tone="info"
+                                    label={ar.name}
+                                  />
+                                ))}
+                              </div>
+                            </td>
+                            <td>
+                              <AdminStatusBadge
+                                tone={u.emailVerified ? 'ok' : 'warn'}
+                                label={u.emailVerified ? 'Verified' : 'Unverified'}
+                              />
+                            </td>
+                            <td>
+                              <div className="adm-row-btns">
+                                <AdminStatusBadge
+                                  tone={u.accountStatus === 'active' ? 'ok' : 'danger'}
+                                  label={u.accountStatus === 'active' ? 'Active' : 'Disabled'}
+                                />
+                                {u.isLocked && (
+                                  <AdminStatusBadge tone="danger" label="Locked" />
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled
+                                title="User edit, ban, and session revocation endpoints are pending"
+                              >
+                                Actions Pending
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div
+                    className="adm-list-row"
+                    style={{ marginTop: '0.85rem' }}
+                    aria-label="Users pagination"
+                  >
+                    <span className="adm-note">
+                      Showing {usersState.data.items.length} of{' '}
+                      {usersState.data.pagination.total.toLocaleString()} users • Page{' '}
+                      {usersState.data.pagination.page} of{' '}
+                      {Math.max(1, usersState.data.pagination.totalPages)} • Request ID:{' '}
+                      {usersState.requestId}
+                    </span>
+                    <div className="adm-row-btns">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!usersState.data.pagination.hasPreviousPage}
+                        onClick={() => setUsersPage((prev) => Math.max(1, prev - 1))}
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!usersState.data.pagination.hasNextPage}
+                        onClick={() => setUsersPage((prev) => prev + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </>
           )}
         </AdminGlassPanel>
       )}
