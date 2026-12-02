@@ -16,7 +16,17 @@ export function RouteGuard({
   children,
 }: RouteGuardProps) {
   const [previewUnlocked, setPreviewUnlocked] = useState(false);
-  const { status, role, error, sessionNotice, refreshSession, logout, isLoggingOut } = useAuth();
+  const {
+    status,
+    role,
+    error,
+    sessionNotice,
+    refreshSession,
+    logout,
+    isLoggingOut,
+    logoutError,
+    clearLogoutError,
+  } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -93,7 +103,7 @@ export function RouteGuard({
         await logout();
         navigate('/login', { replace: true });
       } catch {
-        // Error surfaced safely if network fails
+        // logoutError state in AuthContext displays safe error feedback and retry
       }
     };
 
@@ -112,6 +122,39 @@ export function RouteGuard({
               Your account is signed in with role <strong>{role}</strong>, which does not have
               access to this <strong>{requiredRole}</strong> workspace.
             </p>
+
+            {logoutError && (
+              <div className="nav-logout-alert--inline" role="alert">
+                <div>
+                  <strong>
+                    {logoutError.isNetworkError
+                      ? 'Network Error:'
+                      : `Logout Failed (${logoutError.code}):`}
+                  </strong>{' '}
+                  {logoutError.message} Your session is still active.
+                </div>
+                <div className="nav-logout-alert__actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={isLoggingOut}
+                    onClick={() => {
+                      void handleLogout();
+                    }}
+                  >
+                    {isLoggingOut ? 'Retrying...' : 'Retry Logout'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={clearLogoutError}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="foundation-actions">
               <Link to={getDefaultRouteForRole(role)} className="btn btn-primary">
                 Go to Permitted Workspace
