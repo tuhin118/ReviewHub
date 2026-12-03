@@ -151,3 +151,46 @@ export interface AdminUsersListData {
   pagination: AdminUsersPagination;
   filters: AdminUsersFilters;
 }
+
+export interface AdminPublisherOwnedListing {
+  id: string;
+  slug: string;
+  title: string;
+  type: 'app' | 'website';
+  status: 'Pending' | 'Approved' | 'Rejected';
+  avgRating: number;
+  reviewCount: number;
+  createdAt: string;
+}
+
+export interface AdminPublisherListItem {
+  id: string;
+  name: string;
+  username: string;
+  emailMasked: string;
+  role: BackendAuthRole;
+  isPublisher: boolean;
+  emailVerified: boolean;
+  accountStatus: 'active' | 'disabled';
+  isLocked: boolean;
+  createdAt: string;
+  listingsCount: number;
+  approvedListingsCount: number;
+  pendingListingsCount: number;
+  rejectedListingsCount: number;
+  avgRating: number | null;
+  lastSubmissionAt: string | null;
+  ownedListings: AdminPublisherOwnedListing[];
+}
+
+export interface AdminPublishersFilters {
+  search: string;
+  verification: 'all' | 'verified' | 'unverified';
+  status: 'all' | 'active' | 'disabled';
+}
+
+export interface AdminPublishersListData {
+  items: AdminPublisherListItem[];
+  pagination: AdminUsersPagination;
+  filters: AdminPublishersFilters;
+}
