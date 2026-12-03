@@ -46,7 +46,7 @@ function createInMemoryPublishersDb(users, listings = []) {
         const offset = Number(params[params.length - 1]);
         return matched.slice(offset, offset + limit);
       }
-      if (/FROM\s+listings\s+l/i.test(sql)) {
+      if (/FROM\s+listings\s+l\s+WHERE\s+l\.author_id\s+IN/i.test(sql)) {
         const authorSet = new Set(params);
         return listings
           .filter((l) => authorSet.has(l.author_id))
@@ -75,18 +75,24 @@ function applyPublishersFilter(users, listings, sql, params) {
     );
   }
 
-  if (/u\.is_publisher\s*=\s*1/i.test(sql)) {
+  // Match optional verification filter appended after the base OR clause
+  if (/\bAND\s+u\.is_publisher\s*=\s*1\b/i.test(sql)) {
     result = result.filter((u) => u.is_publisher === 1);
-  } else if (/u\.is_publisher\s*=\s*0/i.test(sql)) {
+  } else if (/\bAND\s+u\.is_publisher\s*=\s*0\b/i.test(sql)) {
     result = result.filter((u) => u.is_publisher === 0);
   }
 
-  if (/u\.account_status\s*=\s*\?/i.test(sql)) {
+  if (/\bu\.account_status\s*=\s*\?/i.test(sql)) {
     const st = params[idx++];
     result = result.filter((u) => u.account_status === st);
   }
 
-  return result.sort((a, b) => b.is_publisher - a.is_publisher);
+  return result.sort(
+    (a, b) =>
+      b.is_publisher - a.is_publisher ||
+      b.created_at.localeCompare(a.created_at) ||
+      a.id.localeCompare(b.id),
+  );
 }
 
 const SAMPLE_USERS = [
@@ -231,6 +237,7 @@ test('3. Pagination enforces defaults and calculates metadata accurately', async
   });
 
   assert.equal(page2.items.length, 1);
+  assert.equal(page2.items[0].id, 'u-pub-2');
   assert.deepEqual(page2.pagination, {
     page: 2,
     limit: 1,
@@ -337,7 +344,7 @@ test('7. Empty database result returns empty array and avoids listing lookup que
     hasPreviousPage: false,
   });
   assert.equal(
-    db.recordedQueries.some((q) => /FROM\s+listings/i.test(q.sql)),
+    db.recordedQueries.some((q) => /WHERE\s+l\.author_id\s+IN\s*\(/i.test(q.sql)),
     false,
   );
 });
@@ -359,12 +366,16 @@ test('8. SQL queries strictly use parameterized placeholders for search, status,
     assert.doesNotMatch(q.sql, /'disabled'/i);
   }
 
-  const usersQuery = db.recordedQueries.find((q) => /FROM\s+users\s+u/i.test(q.sql));
-  assert.ok(usersQuery);
-  assert.match(usersQuery.sql, /LIKE \? ESCAPE/i);
-  assert.match(usersQuery.sql, /u\.account_status = \?/i);
-  assert.match(usersQuery.sql, /LIMIT \? OFFSET \?/i);
-  assert.ok(usersQuery.params.includes('disabled'));
+  const usersDataQuery = db.recordedQueries.find((q) =>
+    /SELECT\s+u\.id\b[\s\S]*FROM\s+users\s+u/i.test(q.sql),
+  );
+  assert.ok(usersDataQuery, 'Expected paginated users data query');
+  assert.match(usersDataQuery.sql, /LIKE \? ESCAPE/i);
+  assert.match(usersDataQuery.sql, /u\.account_status = \?/i);
+  assert.match(usersDataQuery.sql, /LIMIT \? OFFSET \?/i);
+  assert.ok(usersDataQuery.params.includes('disabled'));
+  assert.ok(usersDataQuery.params.includes(10));
+  assert.ok(usersDataQuery.params.includes(0));
 });
 
 test('9. Frontend publisher_management connects to /api/v1/admin/publishers with safe disabled actions', () => {
