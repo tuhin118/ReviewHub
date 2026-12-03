@@ -29,6 +29,7 @@ const ALLOWED_STATIC_SEGMENTS = new Set([
   'logout',
   'admin',
   'users',
+  'publishers',
   'foundation-status',
   'bootstrap',
 ]);
