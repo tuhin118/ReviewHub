@@ -52,7 +52,7 @@ export interface AdminUsersListResult {
   };
 }
 
-function parseStrictPositiveInt(
+export function parseStrictPositiveInt(
   raw: string | null,
   fieldName: string,
   fallback: number,
@@ -74,7 +74,7 @@ function parseStrictPositiveInt(
   return parsed;
 }
 
-function parseAllowedEnum<T extends string>(
+export function parseAllowedEnum<T extends string>(
   raw: string | null,
   fieldName: string,
   allowed: readonly T[],
@@ -90,7 +90,7 @@ function parseAllowedEnum<T extends string>(
   return value;
 }
 
-function escapeSqlLike(term: string): string {
+export function escapeSqlLike(term: string): string {
   return term.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
