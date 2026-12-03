@@ -37,6 +37,26 @@ export interface AdminUsersQueryInput {
   offset: number;
 }
 
+export interface AdminPublishersQueryInput {
+  searchLike: string | null;
+  verification: 'all' | 'verified' | 'unverified';
+  status: 'all' | 'active' | 'disabled';
+  limit: number;
+  offset: number;
+}
+
+export interface DbPublisherOwnedListingRow {
+  id: string;
+  author_id: string;
+  slug: string;
+  title: string;
+  type: 'app' | 'website';
+  status: 'Pending' | 'Approved' | 'Rejected';
+  avg_rating: number;
+  review_count: number;
+  created_at: string;
+}
+
 export async function getUserPermissionCodes(
   db: AdminUsersDbReader,
   userId: string,
@@ -175,5 +195,98 @@ export async function listAdminRolesForUserIds(
      WHERE uar.user_id IN (${placeholders})
      ORDER BY ar.name ASC`,
     [...userIds],
+  );
+}
+
+function buildAdminPublishersWhereClause(input: AdminPublishersQueryInput): {
+  whereSql: string;
+  params: SqlParam[];
+} {
+  const conditions: string[] = [
+    '(u.is_publisher = 1 OR EXISTS (SELECT 1 FROM listings l WHERE l.author_id = u.id))',
+  ];
+  const params: SqlParam[] = [];
+
+  if (input.searchLike !== null) {
+    conditions.push(
+      `(LOWER(u.name) LIKE ? ESCAPE '\\' OR LOWER(u.username) LIKE ? ESCAPE '\\' OR LOWER(u.email) LIKE ? ESCAPE '\\')`,
+    );
+    params.push(input.searchLike, input.searchLike, input.searchLike);
+  }
+
+  if (input.verification === 'verified') {
+    conditions.push('u.is_publisher = 1');
+  } else if (input.verification === 'unverified') {
+    conditions.push('u.is_publisher = 0');
+  }
+
+  if (input.status !== 'all') {
+    conditions.push('u.account_status = ?');
+    params.push(input.status);
+  }
+
+  return {
+    whereSql: `WHERE ${conditions.join(' AND ')}`,
+    params,
+  };
+}
+
+export async function listAdminPublishersPage(
+  db: AdminUsersDbReader,
+  input: AdminPublishersQueryInput,
+): Promise<{ rows: DbAdminUserListRow[]; total: number }> {
+  const { whereSql, params } = buildAdminPublishersWhereClause(input);
+
+  const [countRow, rows] = await Promise.all([
+    db.queryFirst<{ total: number }>(
+      `SELECT COUNT(*) AS total FROM users u ${whereSql}`,
+      params,
+    ),
+    db.queryAll<DbAdminUserListRow>(
+      `SELECT u.id,
+              u.name,
+              u.username,
+              u.email,
+              u.role,
+              u.is_publisher,
+              u.email_verified,
+              u.account_status,
+              u.locked_until,
+              u.created_at
+       FROM users u
+       ${whereSql}
+       ORDER BY u.is_publisher DESC, u.created_at DESC, u.id ASC
+       LIMIT ? OFFSET ?`,
+      [...params, input.limit, input.offset],
+    ),
+  ]);
+
+  return {
+    rows,
+    total: countRow?.total ?? 0,
+  };
+}
+
+export async function listOwnedListingsByAuthorIds(
+  db: AdminUsersDbReader,
+  authorIds: readonly string[],
+): Promise<DbPublisherOwnedListingRow[]> {
+  if (authorIds.length === 0) return [];
+  const placeholders = authorIds.map(() => '?').join(', ');
+
+  return db.queryAll<DbPublisherOwnedListingRow>(
+    `SELECT l.id,
+            l.author_id,
+            l.slug,
+            l.title,
+            l.type,
+            l.status,
+            l.avg_rating,
+            l.review_count,
+            l.created_at
+     FROM listings l
+     WHERE l.author_id IN (${placeholders})
+     ORDER BY l.created_at DESC, l.id ASC`,
+    [...authorIds],
   );
 }
