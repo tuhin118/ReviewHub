@@ -10,7 +10,6 @@ import {
   ADMIN_EMAIL_DOMAINS,
   ADMIN_MODULES,
   ADMIN_NOTIFICATIONS,
-  ADMIN_PUBLISHERS,
   ADMIN_RATING_DISTRIBUTION,
   ADMIN_RECENT_ACTIVITIES,
   ADMIN_REVIEWS,
@@ -24,7 +23,7 @@ import {
 } from '../../data/adminDemoData';
 import { ApiClientError, apiRequest } from '../../lib/apiClient';
 import type { AdminFoundationStatusState } from '../../pages/AdminCommandCenterPage';
-import type { AdminUsersListData } from '../../types/api';
+import type { AdminPublishersListData, AdminUsersListData } from '../../types/api';
 import {
   AdminEmptyState,
   AdminGlassPanel,
@@ -59,6 +58,22 @@ type AdminUsersFetchState =
       requestId: string;
     };
 
+type AdminPublishersFetchState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | {
+      status: 'error';
+      code: string;
+      httpStatus: number;
+      message: string;
+      requestId?: string;
+    }
+  | {
+      status: 'success';
+      data: AdminPublishersListData;
+      requestId: string;
+    };
+
 const LOADING_KPI_LABELS = [
   'Total Users',
   'Categories',
@@ -70,6 +85,7 @@ const LOADING_KPI_LABELS = [
 ] as const;
 
 const USERS_PAGE_LIMIT = 20;
+const PUBLISHERS_PAGE_LIMIT = 20;
 
 export function AdminModuleWorkspace({
   activeModule,
@@ -81,7 +97,6 @@ export function AdminModuleWorkspace({
   onPreviewAction,
 }: AdminModuleWorkspaceProps) {
   const [localSearch, setLocalSearch] = useState('');
-  const [publisherTab, setPublisherTab] = useState<string>('All');
   const [listingStatusFilter, setListingStatusFilter] = useState<string>('All');
   const [reviewStatusFilter, setReviewStatusFilter] = useState<string>('All');
   const [approvalFilter, setApprovalFilter] = useState<string>('All');
@@ -108,8 +123,23 @@ export function AdminModuleWorkspace({
   const [usersPage, setUsersPage] = useState(1);
   const [usersState, setUsersState] = useState<AdminUsersFetchState>({ status: 'idle' });
 
+  // Task B2: Live Publisher Management State
+  const [publishersSearchInput, setPublishersSearchInput] = useState('');
+  const [publishersSearchApplied, setPublishersSearchApplied] = useState('');
+  const [publishersVerificationFilter, setPublishersVerificationFilter] = useState<
+    'all' | 'verified' | 'unverified'
+  >('all');
+  const [publishersStatusFilter, setPublishersStatusFilter] = useState<'all' | 'active' | 'disabled'>(
+    'all',
+  );
+  const [publishersPage, setPublishersPage] = useState(1);
+  const [publishersState, setPublishersState] = useState<AdminPublishersFetchState>({
+    status: 'idle',
+  });
+
   const isMountedRef = useRef(true);
   const usersRequestSeqRef = useRef(0);
+  const publishersRequestSeqRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -129,6 +159,18 @@ export function AdminModuleWorkspace({
 
     return () => window.clearTimeout(timer);
   }, [usersSearchInput, usersSearchApplied]);
+
+  useEffect(() => {
+    const trimmed = publishersSearchInput.trim();
+    if (trimmed === publishersSearchApplied) return;
+
+    const timer = window.setTimeout(() => {
+      setPublishersSearchApplied(trimmed);
+      setPublishersPage(1);
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [publishersSearchInput, publishersSearchApplied]);
 
   const loadLiveUsers = useCallback(async () => {
     if (activeModule !== 'user_management' || foundationState.status === 'preview') {
@@ -192,11 +234,79 @@ export function AdminModuleWorkspace({
     usersVerifiedFilter,
   ]);
 
+  const loadLivePublishers = useCallback(async () => {
+    if (activeModule !== 'publisher_management' || foundationState.status === 'preview') {
+      return;
+    }
+
+    const requestSeq = publishersRequestSeqRef.current + 1;
+    publishersRequestSeqRef.current = requestSeq;
+    setPublishersState({ status: 'loading' });
+
+    const params = new URLSearchParams({
+      page: String(publishersPage),
+      limit: String(PUBLISHERS_PAGE_LIMIT),
+    });
+
+    if (publishersSearchApplied) params.set('search', publishersSearchApplied);
+    if (publishersVerificationFilter !== 'all') {
+      params.set('verification', publishersVerificationFilter);
+    }
+    if (publishersStatusFilter !== 'all') params.set('status', publishersStatusFilter);
+
+    try {
+      const response = await apiRequest<AdminPublishersListData>(
+        `/admin/publishers?${params.toString()}`,
+      );
+      if (!isMountedRef.current || publishersRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      setPublishersState({
+        status: 'success',
+        data: response.data,
+        requestId: response.requestId,
+      });
+    } catch (error) {
+      if (!isMountedRef.current || publishersRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      if (error instanceof ApiClientError) {
+        setPublishersState({
+          status: 'error',
+          code: error.code,
+          httpStatus: error.status,
+          message: error.message,
+          requestId: error.requestId,
+        });
+        return;
+      }
+      setPublishersState({
+        status: 'error',
+        code: 'REQUEST_FAILED',
+        httpStatus: 0,
+        message: 'Unable to load publishers from the backend API.',
+      });
+    }
+  }, [
+    activeModule,
+    foundationState.status,
+    publishersPage,
+    publishersSearchApplied,
+    publishersVerificationFilter,
+    publishersStatusFilter,
+  ]);
+
   useEffect(() => {
     if (activeModule === 'user_management' && foundationState.status !== 'preview') {
       void loadLiveUsers();
     }
   }, [activeModule, foundationState.status, loadLiveUsers]);
+
+  useEffect(() => {
+    if (activeModule === 'publisher_management' && foundationState.status !== 'preview') {
+      void loadLivePublishers();
+    }
+  }, [activeModule, foundationState.status, loadLivePublishers]);
 
   const meta = useMemo(
     () => ADMIN_MODULES.find((m) => m.id === activeModule) ?? ADMIN_MODULES[0],
@@ -205,14 +315,6 @@ export function AdminModuleWorkspace({
 
   const normalizedLocal = localSearch.trim().toLowerCase();
   const normalizedGlobal = globalSearch.trim().toLowerCase();
-
-  const filteredPublishers = useMemo(() => {
-    return ADMIN_PUBLISHERS.filter((p) => {
-      if (publisherTab !== 'All' && p.status !== publisherTab) return false;
-      if (!normalizedLocal) return true;
-      return `${p.organization} ${p.handle} ${p.status}`.toLowerCase().includes(normalizedLocal);
-    });
-  }, [publisherTab, normalizedLocal]);
 
   const filteredApps = useMemo(() => {
     return ADMIN_APPS.filter((item) => {
@@ -356,7 +458,6 @@ export function AdminModuleWorkspace({
 
   const resetLocalFilters = () => {
     setLocalSearch('');
-    setPublisherTab('All');
     setListingStatusFilter('All');
     setReviewStatusFilter('All');
     setApprovalFilter('All');
@@ -388,6 +489,25 @@ export function AdminModuleWorkspace({
     usersPublisherFilter !== 'all' ||
     usersStatusFilter !== 'all' ||
     usersVerifiedFilter !== 'all';
+
+  const resetPublishersFilters = () => {
+    setPublishersSearchInput('');
+    setPublishersSearchApplied('');
+    setPublishersVerificationFilter('all');
+    setPublishersStatusFilter('all');
+    setPublishersPage(1);
+  };
+
+  const handlePublishersSearchSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    setPublishersSearchApplied(publishersSearchInput.trim());
+    setPublishersPage(1);
+  };
+
+  const hasActivePublishersFilter =
+    publishersSearchApplied.length > 0 ||
+    publishersVerificationFilter !== 'all' ||
+    publishersStatusFilter !== 'all';
 
   return (
     <div className="adm-workspace">
@@ -1001,79 +1121,281 @@ export function AdminModuleWorkspace({
       )}
 
       {activeModule === 'publisher_management' && (
-        <AdminGlassPanel title="Verified Publishers (Demo)" badge="ADMIN CONTROLLED">
-          <div className="adm-toolbar">
-            <input
-              type="search"
-              className="adm-input"
-              value={localSearch}
-              onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="Search publisher organization or handle..."
-              aria-label="Search demo publishers"
-            />
-            <div className="adm-tabs">
-              {['All', 'Verified', 'Pending', 'Suspended'].map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  className={`adm-tab ${publisherTab === tab ? 'adm-tab--active' : ''}`}
-                  onClick={() => setPublisherTab(tab)}
-                >
-                  {tab}
-                </button>
-              ))}
+        <AdminGlassPanel
+          title="Publishers & Listing Ownership"
+          subtitle="Source: GET /api/v1/admin/publishers (Cloudflare D1)"
+          badge={
+            foundationState.status === 'preview'
+              ? 'UI PREVIEW ONLY'
+              : publishersState.status === 'success'
+                ? 'LIVE D1 DATA'
+                : publishersState.status === 'loading'
+                  ? 'LOADING'
+                  : publishersState.status === 'error'
+                    ? 'API ERROR'
+                    : 'LIVE API'
+          }
+          actions={
+            foundationState.status !== 'preview' ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={publishersState.status === 'loading'}
+                onClick={() => {
+                  void loadLivePublishers();
+                }}
+              >
+                {publishersState.status === 'loading' ? 'Loading...' : 'Refresh Publishers'}
+              </button>
+            ) : (
+              <Link to="/login" className="btn btn-primary">
+                Login as Admin
+              </Link>
+            )
+          }
+        >
+          {foundationState.status === 'preview' ? (
+            <div className="adm-empty" role="note">
+              <AdminStatusBadge tone="warn" label="NOT AUTHENTICATED // UI PREVIEW" />
+              <p className="adm-empty__title">Live Publishers Directory Disabled in UI Preview</p>
+              <p className="adm-empty__desc">
+                Viewing publisher verification status and listing ownership requires an authenticated
+                Administrator session with <code>module.publishers</code> permission.
+              </p>
+              <Link to="/login" className="btn btn-primary">
+                Go to Login
+              </Link>
             </div>
-          </div>
-
-          {filteredPublishers.length === 0 ? (
-            <AdminEmptyState
-              title="No publishers matched"
-              message="Reset filters to inspect all sample publishers."
-              onReset={resetLocalFilters}
-            />
           ) : (
-            <div className="adm-table-wrap">
-              <table className="adm-table">
-                <thead>
-                  <tr>
-                    <th>Organization</th>
-                    <th>Status</th>
-                    <th>Listings</th>
-                    <th>Avg Rating</th>
-                    <th>Preview Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredPublishers.map((p) => (
-                    <tr key={p.id}>
-                      <td>
-                        <strong>{p.organization}</strong>
-                        <div className="adm-table__sub">
-                          {p.handle} • Last update: {p.lastSubmission}
-                        </div>
-                      </td>
-                      <td>
-                        <AdminStatusBadge
-                          tone={p.status === 'Verified' ? 'ok' : 'warn'}
-                          label={p.status}
-                        />
-                      </td>
-                      <td>{p.listingsCount}</td>
-                      <td>{p.avgRating}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => onPreviewAction(`Toggle publisher status (${p.organization})`)}
-                        >
-                          Manage Access
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <>
+              <form className="adm-toolbar" onSubmit={handlePublishersSearchSubmit}>
+                <div className="adm-row-btns" style={{ flex: '1 1 280px' }}>
+                  <input
+                    type="search"
+                    className="adm-input"
+                    value={publishersSearchInput}
+                    onChange={(e) => setPublishersSearchInput(e.target.value)}
+                    placeholder="Search publisher by name, username, or email..."
+                    aria-label="Search publishers"
+                    maxLength={100}
+                  />
+                  <button type="submit" className="btn btn-secondary">
+                    Search
+                  </button>
+                  {hasActivePublishersFilter && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={resetPublishersFilters}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <div className="adm-row-btns">
+                  <select
+                    className="adm-select"
+                    aria-label="Filter by publisher verification status"
+                    value={publishersVerificationFilter}
+                    onChange={(e) => {
+                      setPublishersVerificationFilter(
+                        e.target.value as 'all' | 'verified' | 'unverified',
+                      );
+                      setPublishersPage(1);
+                    }}
+                  >
+                    <option value="all">Verification: All</option>
+                    <option value="verified">Verified (is_publisher)</option>
+                    <option value="unverified">Unverified / Revoked</option>
+                  </select>
+
+                  <select
+                    className="adm-select"
+                    aria-label="Filter by publisher account status"
+                    value={publishersStatusFilter}
+                    onChange={(e) => {
+                      setPublishersStatusFilter(
+                        e.target.value as 'all' | 'active' | 'disabled',
+                      );
+                      setPublishersPage(1);
+                    }}
+                  >
+                    <option value="all">Account: All</option>
+                    <option value="active">Active</option>
+                    <option value="disabled">Disabled</option>
+                  </select>
+                </div>
+              </form>
+
+              {publishersState.status === 'loading' && (
+                <div className="adm-empty" role="status" aria-live="polite">
+                  <AdminStatusBadge tone="info" label="LOADING" />
+                  <p className="adm-empty__title">Loading publishers...</p>
+                  <p className="adm-empty__desc">
+                    Querying Cloudflare D1 via /api/v1/admin/publishers.
+                  </p>
+                </div>
+              )}
+
+              {publishersState.status === 'error' && (
+                <div className="adm-empty" role="alert">
+                  <AdminStatusBadge
+                    tone="danger"
+                    label={
+                      publishersState.httpStatus > 0
+                        ? `HTTP ${publishersState.httpStatus} • ${publishersState.code}`
+                        : publishersState.code
+                    }
+                  />
+                  <p className="adm-empty__title">{publishersState.message}</p>
+                  <p className="adm-empty__desc">
+                    {publishersState.httpStatus === 401 || publishersState.httpStatus === 403
+                      ? 'Requires an authenticated Administrator session with module.publishers permission.'
+                      : 'Could not retrieve publishers from the backend API.'}
+                    {publishersState.requestId
+                      ? ` (Request ID: ${publishersState.requestId})`
+                      : ''}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      void loadLivePublishers();
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {publishersState.status === 'success' && publishersState.data.items.length === 0 && (
+                <AdminEmptyState
+                  title="No publishers found"
+                  message={
+                    hasActivePublishersFilter
+                      ? 'No publisher accounts matched your search or filter criteria.'
+                      : 'No verified publishers or listing authors exist in the database yet.'
+                  }
+                  onReset={hasActivePublishersFilter ? resetPublishersFilters : undefined}
+                />
+              )}
+
+              {publishersState.status === 'success' && publishersState.data.items.length > 0 && (
+                <>
+                  <div className="adm-table-wrap">
+                    <table className="adm-table">
+                      <thead>
+                        <tr>
+                          <th>Publisher</th>
+                          <th>Verification &amp; Account</th>
+                          <th>Owned Listings</th>
+                          <th>Avg Rating</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {publishersState.data.items.map((p) => (
+                          <tr key={p.id}>
+                            <td>
+                              <strong>{p.name}</strong>
+                              <div className="adm-table__sub">
+                                @{p.username} • {p.emailMasked}
+                              </div>
+                              <div className="adm-table__sub">
+                                Joined: {p.createdAt.slice(0, 10)}
+                                {p.lastSubmissionAt
+                                  ? ` • Last listing: ${p.lastSubmissionAt.slice(0, 10)}`
+                                  : ''}
+                              </div>
+                            </td>
+                            <td>
+                              <div className="adm-row-btns">
+                                <AdminStatusBadge
+                                  tone={p.isPublisher ? 'ok' : 'warn'}
+                                  label={p.isPublisher ? 'Verified Publisher' : 'Not Verified'}
+                                />
+                                <AdminStatusBadge
+                                  tone={p.accountStatus === 'active' ? 'ok' : 'danger'}
+                                  label={p.accountStatus === 'active' ? 'Active' : 'Disabled'}
+                                />
+                                <AdminStatusBadge
+                                  tone={p.emailVerified ? 'ok' : 'warn'}
+                                  label={p.emailVerified ? 'Email Verified' : 'Email Unverified'}
+                                />
+                                {p.isLocked && (
+                                  <AdminStatusBadge tone="danger" label="Locked" />
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              <strong>{p.listingsCount} total</strong>
+                              <div className="adm-table__sub">
+                                {p.approvedListingsCount} Approved • {p.pendingListingsCount} Pending
+                                {' • '}
+                                {p.rejectedListingsCount} Rejected
+                              </div>
+                              {p.ownedListings.length > 0 && (
+                                <div className="adm-table__sub">
+                                  Owned:{' '}
+                                  {p.ownedListings
+                                    .slice(0, 3)
+                                    .map((l) => `${l.title} (${l.status})`)
+                                    .join(', ')}
+                                </div>
+                              )}
+                            </td>
+                            <td>{p.avgRating !== null ? `★ ${p.avgRating.toFixed(1)}` : '—'}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled
+                                title="Publisher privilege grant/revoke requires dedicated authorization, audit logging, and confirmation"
+                              >
+                                Actions Pending
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div
+                    className="adm-list-row"
+                    style={{ marginTop: '0.85rem' }}
+                    aria-label="Publishers pagination"
+                  >
+                    <span className="adm-note">
+                      Showing {publishersState.data.items.length} of{' '}
+                      {publishersState.data.pagination.total.toLocaleString()} publishers • Page{' '}
+                      {publishersState.data.pagination.page} of{' '}
+                      {Math.max(1, publishersState.data.pagination.totalPages)} • Request ID:{' '}
+                      {publishersState.requestId}
+                    </span>
+                    <div className="adm-row-btns">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!publishersState.data.pagination.hasPreviousPage}
+                        onClick={() => setPublishersPage((prev) => Math.max(1, prev - 1))}
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!publishersState.data.pagination.hasNextPage}
+                        onClick={() => setPublishersPage((prev) => prev + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </>
           )}
         </AdminGlassPanel>
       )}
