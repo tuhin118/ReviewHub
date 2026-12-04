@@ -31,6 +31,7 @@ const ALLOWED_STATIC_SEGMENTS = new Set([
   'users',
   'publishers',
   'apps',
+  'websites',
   'foundation-status',
   'bootstrap',
 ]);
