@@ -57,6 +57,36 @@ export interface DbPublisherOwnedListingRow {
   created_at: string;
 }
 
+export interface AdminAppsQueryInput {
+  searchLike: string | null;
+  status: 'all' | 'Pending' | 'Approved' | 'Rejected';
+  limit: number;
+  offset: number;
+}
+
+export interface DbAdminAppListRow {
+  id: string;
+  slug: string;
+  type: 'app';
+  title: string;
+  tagline: string;
+  official_url: string;
+  download_url: string | null;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  avg_rating: number;
+  review_count: number;
+  created_at: string;
+  updated_at: string;
+  category_id: string;
+  category_slug: string;
+  category_name: string;
+  category_code: string;
+  author_id: string;
+  author_name: string;
+  author_username: string;
+  author_is_publisher: number;
+}
+
 export async function getUserPermissionCodes(
   db: AdminUsersDbReader,
   userId: string,
@@ -289,4 +319,88 @@ export async function listOwnedListingsByAuthorIds(
      ORDER BY l.created_at DESC, l.id ASC`,
     [...authorIds],
   );
+}
+
+function buildAdminAppsWhereClause(input: AdminAppsQueryInput): {
+  whereSql: string;
+  params: SqlParam[];
+} {
+  const conditions: string[] = ["l.type = 'app'"];
+  const params: SqlParam[] = [];
+
+  if (input.searchLike !== null) {
+    conditions.push(
+      `(LOWER(l.title) LIKE ? ESCAPE '\\' OR LOWER(l.slug) LIKE ? ESCAPE '\\' OR LOWER(l.tagline) LIKE ? ESCAPE '\\' OR LOWER(c.name) LIKE ? ESCAPE '\\' OR LOWER(u.name) LIKE ? ESCAPE '\\' OR LOWER(u.username) LIKE ? ESCAPE '\\')`,
+    );
+    params.push(
+      input.searchLike,
+      input.searchLike,
+      input.searchLike,
+      input.searchLike,
+      input.searchLike,
+      input.searchLike,
+    );
+  }
+
+  if (input.status !== 'all') {
+    conditions.push('l.status = ?');
+    params.push(input.status);
+  }
+
+  return {
+    whereSql: `WHERE ${conditions.join(' AND ')}`,
+    params,
+  };
+}
+
+export async function listAdminAppsPage(
+  db: AdminUsersDbReader,
+  input: AdminAppsQueryInput,
+): Promise<{ rows: DbAdminAppListRow[]; total: number }> {
+  const { whereSql, params } = buildAdminAppsWhereClause(input);
+
+  const [countRow, rows] = await Promise.all([
+    db.queryFirst<{ total: number }>(
+      `SELECT COUNT(*) AS total
+       FROM listings l
+       INNER JOIN categories c ON c.id = l.category_id
+       INNER JOIN users u ON u.id = l.author_id
+       ${whereSql}`,
+      params,
+    ),
+    db.queryAll<DbAdminAppListRow>(
+      `SELECT l.id,
+              l.slug,
+              l.type,
+              l.title,
+              l.tagline,
+              l.official_url,
+              l.download_url,
+              l.status,
+              l.avg_rating,
+              l.review_count,
+              l.created_at,
+              l.updated_at,
+              c.id AS category_id,
+              c.slug AS category_slug,
+              c.name AS category_name,
+              c.code AS category_code,
+              u.id AS author_id,
+              u.name AS author_name,
+              u.username AS author_username,
+              u.is_publisher AS author_is_publisher
+       FROM listings l
+       INNER JOIN categories c ON c.id = l.category_id
+       INNER JOIN users u ON u.id = l.author_id
+       ${whereSql}
+       ORDER BY l.created_at DESC, l.id ASC
+       LIMIT ? OFFSET ?`,
+      [...params, input.limit, input.offset],
+    ),
+  ]);
+
+  return {
+    rows,
+    total: countRow?.total ?? 0,
+  };
 }
