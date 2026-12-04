@@ -269,3 +269,44 @@ export interface AdminWebsitesListData {
   pagination: AdminUsersPagination;
   filters: AdminWebsitesFilters;
 }
+
+export interface AdminReviewListItem {
+  id: string;
+  rating: number;
+  title: string;
+  body: string;
+  screenshotUrl: string | null;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  helpfulCount: number;
+  createdAt: string;
+  updatedAt: string;
+  reviewer: {
+    id: string;
+    name: string;
+    username: string;
+  };
+  listing: {
+    id: string;
+    title: string;
+    slug: string;
+    type: 'app' | 'website';
+  };
+  publisher: {
+    id: string;
+    name: string;
+    username: string;
+    isPublisher: boolean;
+  };
+}
+
+export interface AdminReviewsFilters {
+  search: string;
+  status: 'all' | 'Pending' | 'Approved' | 'Rejected';
+  rating: number | null;
+}
+
+export interface AdminReviewsListData {
+  items: AdminReviewListItem[];
+  pagination: AdminUsersPagination;
+  filters: AdminReviewsFilters;
+}
