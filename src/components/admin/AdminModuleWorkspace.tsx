@@ -29,6 +29,7 @@ import type {
   AdminUsersListData,
   AdminWebsitesListData,
 } from '../../types/api';
+import { AdminReviewsModule } from './AdminReviewsModule';
 import {
   AdminEmptyState,
   AdminGlassPanel,
@@ -136,7 +137,6 @@ export function AdminModuleWorkspace({
   onPreviewAction,
 }: AdminModuleWorkspaceProps) {
   const [localSearch, setLocalSearch] = useState('');
-  const [reviewStatusFilter, setReviewStatusFilter] = useState<string>('All');
   const [approvalFilter, setApprovalFilter] = useState<string>('All');
   const [banFilter, setBanFilter] = useState<string>('All');
   const [securitySeverity, setSecuritySeverity] = useState<string>('All');
@@ -518,16 +518,6 @@ export function AdminModuleWorkspace({
   const normalizedLocal = localSearch.trim().toLowerCase();
   const normalizedGlobal = globalSearch.trim().toLowerCase();
 
-  const filteredReviews = useMemo(() => {
-    return ADMIN_REVIEWS.filter((r) => {
-      if (reviewStatusFilter !== 'All' && r.status !== reviewStatusFilter) return false;
-      if (!normalizedLocal) return true;
-      return `${r.listingTitle} ${r.reviewer} ${r.excerpt}`
-        .toLowerCase()
-        .includes(normalizedLocal);
-    });
-  }, [reviewStatusFilter, normalizedLocal]);
-
   const filteredApprovals = useMemo(() => {
     return ADMIN_APPROVAL_QUEUE.filter((item) => {
       if (approvalFilter !== 'All' && item.kind !== approvalFilter) return false;
@@ -640,7 +630,6 @@ export function AdminModuleWorkspace({
 
   const resetLocalFilters = () => {
     setLocalSearch('');
-    setReviewStatusFilter('All');
     setApprovalFilter('All');
     setBanFilter('All');
     setSecuritySeverity('All');
@@ -2103,76 +2092,7 @@ export function AdminModuleWorkspace({
       )}
 
       {activeModule === 'reviews_management' && (
-        <AdminGlassPanel
-          title="Reviews & Revision Moderation (Demo)"
-          subtitle="Approved reviews remain public while edits stay pending"
-        >
-          <div className="adm-toolbar">
-            <input
-              type="search"
-              className="adm-input"
-              value={localSearch}
-              onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="Search review text, listing, or author..."
-              aria-label="Filter demo reviews"
-            />
-            <div className="adm-tabs">
-              {['All', 'Approved', 'Pending', 'Pending Revision', 'Rejected'].map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  className={`adm-tab ${reviewStatusFilter === st ? 'adm-tab--active' : ''}`}
-                  onClick={() => setReviewStatusFilter(st)}
-                >
-                  {st}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {filteredReviews.length === 0 ? (
-            <AdminEmptyState
-              title="No matching reviews"
-              message="Reset status or search filters."
-              onReset={resetLocalFilters}
-            />
-          ) : (
-            <div className="adm-list">
-              {filteredReviews.map((rev) => (
-                <div key={rev.id} className="adm-list-row">
-                  <div className="adm-list-row__main">
-                    <strong>
-                      {rev.listingTitle} — ★ {rev.rating}/5 by {rev.reviewer}
-                    </strong>
-                    <p className="adm-list-row__sub">{rev.excerpt}</p>
-                    <p className="adm-list-row__sub">
-                      Helpful votes: {rev.helpfulCount} • Date: {rev.submittedAt}
-                    </p>
-                  </div>
-                  <div className="adm-list-row__actions">
-                    <AdminStatusBadge
-                      tone={
-                        rev.status === 'Approved'
-                          ? 'ok'
-                          : rev.status === 'Rejected'
-                            ? 'danger'
-                            : 'warn'
-                      }
-                      label={rev.status}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => onPreviewAction(`Moderate review ${rev.id}`)}
-                    >
-                      Review Action
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </AdminGlassPanel>
+        <AdminReviewsModule isUiPreview={foundationState.status === 'preview'} />
       )}
 
       {activeModule === 'ratings_management' && (
