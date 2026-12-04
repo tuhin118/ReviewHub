@@ -8,6 +8,7 @@ import {
 import { recordAuditLog, recordSecurityEvent } from '../db/queries/security.queries';
 import { handleListAdminApps } from '../lib/adminApps';
 import { handleListAdminPublishers } from '../lib/adminPublishers';
+import { handleListAdminRatings } from '../lib/adminRatings';
 import { handleListAdminReviews } from '../lib/adminReviews';
 import { handleListAdminUsers } from '../lib/adminUsers';
 import { handleListAdminWebsites } from '../lib/adminWebsites';
@@ -37,7 +38,7 @@ const ADMIN_MODULES_READINESS = [
   { id: 4, key: 'apps_management', permission: 'module.apps', status: 'live_read_ready' },
   { id: 5, key: 'website_management', permission: 'module.websites', status: 'live_read_ready' },
   { id: 6, key: 'reviews_management', permission: 'module.reviews', status: 'live_read_ready' },
-  { id: 7, key: 'ratings_management', permission: 'module.ratings', status: 'schema_ready' },
+  { id: 7, key: 'ratings_management', permission: 'module.ratings', status: 'live_read_ready' },
   { id: 8, key: 'approval_center', permission: 'module.approvals', status: 'schema_ready' },
   { id: 9, key: 'ban_management', permission: 'module.bans', status: 'schema_ready' },
   { id: 10, key: 'security_center', permission: 'module.security', status: 'foundation_ready' },
@@ -121,6 +122,16 @@ export function registerAdminRoutes(router: ApiRouter): void {
   router.get('/api/v1/admin/reviews', async (ctx) => {
     const db = createDbClient(ctx.env.DB);
     const result = await handleListAdminReviews(ctx, {
+      db,
+      requirePermission: requireAdminPermission,
+    });
+
+    return jsonSuccess(result, ctx.requestId);
+  });
+
+  router.get('/api/v1/admin/ratings', async (ctx) => {
+    const db = createDbClient(ctx.env.DB);
+    const result = await handleListAdminRatings(ctx, {
       db,
       requirePermission: requireAdminPermission,
     });
