@@ -194,3 +194,41 @@ export interface AdminPublishersListData {
   pagination: AdminUsersPagination;
   filters: AdminPublishersFilters;
 }
+
+export interface AdminAppListItem {
+  id: string;
+  slug: string;
+  type: 'app';
+  title: string;
+  tagline: string;
+  officialUrl: string;
+  downloadUrl: string | null;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  avgRating: number;
+  reviewCount: number;
+  createdAt: string;
+  updatedAt: string;
+  category: {
+    id: string;
+    slug: string;
+    name: string;
+    code: string;
+  };
+  publisher: {
+    id: string;
+    name: string;
+    username: string;
+    isPublisher: boolean;
+  };
+}
+
+export interface AdminAppsFilters {
+  search: string;
+  status: 'all' | 'Pending' | 'Approved' | 'Rejected';
+}
+
+export interface AdminAppsListData {
+  items: AdminAppListItem[];
+  pagination: AdminUsersPagination;
+  filters: AdminAppsFilters;
+}
