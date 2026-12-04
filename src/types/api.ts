@@ -310,3 +310,61 @@ export interface AdminReviewsListData {
   pagination: AdminUsersPagination;
   filters: AdminReviewsFilters;
 }
+
+export interface AdminRatingDistributionRow {
+  stars: 5 | 4 | 3 | 2 | 1;
+  approvedCount: number;
+  totalCount: number;
+  approvedPercent: number;
+}
+
+export interface AdminRatingsOverview {
+  totalRatings: number;
+  approvedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+  approvedAverageRating: number | null;
+  distribution: AdminRatingDistributionRow[];
+}
+
+export interface AdminRatingListItem {
+  id: string;
+  rating: number;
+  reviewTitle: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  helpfulCount: number;
+  createdAt: string;
+  updatedAt: string;
+  reviewer: {
+    id: string;
+    name: string;
+    username: string;
+  };
+  listing: {
+    id: string;
+    title: string;
+    slug: string;
+    type: 'app' | 'website';
+    avgRating: number;
+    reviewCount: number;
+  };
+  publisher: {
+    id: string;
+    name: string;
+    username: string;
+    isPublisher: boolean;
+  };
+}
+
+export interface AdminRatingsFilters {
+  search: string;
+  status: 'all' | 'Pending' | 'Approved' | 'Rejected';
+  rating: number | null;
+}
+
+export interface AdminRatingsListData {
+  overview: AdminRatingsOverview;
+  items: AdminRatingListItem[];
+  pagination: AdminUsersPagination;
+  filters: AdminRatingsFilters;
+}
