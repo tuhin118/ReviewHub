@@ -33,6 +33,7 @@ const ALLOWED_STATIC_SEGMENTS = new Set([
   'apps',
   'websites',
   'reviews',
+  'ratings',
   'foundation-status',
   'bootstrap',
 ]);
