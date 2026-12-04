@@ -1,3 +1,6 @@
+প্লেস করবেন)
+
+```tsx
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -23,7 +26,11 @@ import {
 } from '../../data/adminDemoData';
 import { ApiClientError, apiRequest } from '../../lib/apiClient';
 import type { AdminFoundationStatusState } from '../../pages/AdminCommandCenterPage';
-import type { AdminPublishersListData, AdminUsersListData } from '../../types/api';
+import type {
+  AdminAppsListData,
+  AdminPublishersListData,
+  AdminUsersListData,
+} from '../../types/api';
 import {
   AdminEmptyState,
   AdminGlassPanel,
@@ -74,6 +81,22 @@ type AdminPublishersFetchState =
       requestId: string;
     };
 
+type AdminAppsFetchState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | {
+      status: 'error';
+      code: string;
+      httpStatus: number;
+      message: string;
+      requestId?: string;
+    }
+  | {
+      status: 'success';
+      data: AdminAppsListData;
+      requestId: string;
+    };
+
 const LOADING_KPI_LABELS = [
   'Total Users',
   'Categories',
@@ -86,6 +109,7 @@ const LOADING_KPI_LABELS = [
 
 const USERS_PAGE_LIMIT = 20;
 const PUBLISHERS_PAGE_LIMIT = 20;
+const APPS_PAGE_LIMIT = 20;
 
 export function AdminModuleWorkspace({
   activeModule,
@@ -137,9 +161,19 @@ export function AdminModuleWorkspace({
     status: 'idle',
   });
 
+  // Module 04: Live Apps Management State
+  const [appsSearchInput, setAppsSearchInput] = useState('');
+  const [appsSearchApplied, setAppsSearchApplied] = useState('');
+  const [appsStatusFilter, setAppsStatusFilter] = useState<
+    'all' | 'Pending' | 'Approved' | 'Rejected'
+  >('all');
+  const [appsPage, setAppsPage] = useState(1);
+  const [appsState, setAppsState] = useState<AdminAppsFetchState>({ status: 'idle' });
+
   const isMountedRef = useRef(true);
   const usersRequestSeqRef = useRef(0);
   const publishersRequestSeqRef = useRef(0);
+  const appsRequestSeqRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -171,6 +205,18 @@ export function AdminModuleWorkspace({
 
     return () => window.clearTimeout(timer);
   }, [publishersSearchInput, publishersSearchApplied]);
+
+  useEffect(() => {
+    const trimmed = appsSearchInput.trim();
+    if (trimmed === appsSearchApplied) return;
+
+    const timer = window.setTimeout(() => {
+      setAppsSearchApplied(trimmed);
+      setAppsPage(1);
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [appsSearchInput, appsSearchApplied]);
 
   const loadLiveUsers = useCallback(async () => {
     if (activeModule !== 'user_management' || foundationState.status === 'preview') {
@@ -296,6 +342,56 @@ export function AdminModuleWorkspace({
     publishersStatusFilter,
   ]);
 
+  const loadLiveApps = useCallback(async () => {
+    if (activeModule !== 'apps_management' || foundationState.status === 'preview') {
+      return;
+    }
+
+    const requestSeq = appsRequestSeqRef.current + 1;
+    appsRequestSeqRef.current = requestSeq;
+    setAppsState({ status: 'loading' });
+
+    const params = new URLSearchParams({
+      page: String(appsPage),
+      limit: String(APPS_PAGE_LIMIT),
+    });
+
+    if (appsSearchApplied) params.set('search', appsSearchApplied);
+    if (appsStatusFilter !== 'all') params.set('status', appsStatusFilter);
+
+    try {
+      const response = await apiRequest<AdminAppsListData>(`/admin/apps?${params.toString()}`);
+      if (!isMountedRef.current || appsRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      setAppsState({
+        status: 'success',
+        data: response.data,
+        requestId: response.requestId,
+      });
+    } catch (error) {
+      if (!isMountedRef.current || appsRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      if (error instanceof ApiClientError) {
+        setAppsState({
+          status: 'error',
+          code: error.code,
+          httpStatus: error.status,
+          message: error.message,
+          requestId: error.requestId,
+        });
+        return;
+      }
+      setAppsState({
+        status: 'error',
+        code: 'REQUEST_FAILED',
+        httpStatus: 0,
+        message: 'Unable to load apps from the backend API.',
+      });
+    }
+  }, [activeModule, foundationState.status, appsPage, appsSearchApplied, appsStatusFilter]);
+
   useEffect(() => {
     if (activeModule === 'user_management' && foundationState.status !== 'preview') {
       void loadLiveUsers();
@@ -308,6 +404,12 @@ export function AdminModuleWorkspace({
     }
   }, [activeModule, foundationState.status, loadLivePublishers]);
 
+  useEffect(() => {
+    if (activeModule === 'apps_management' && foundationState.status !== 'preview') {
+      void loadLiveApps();
+    }
+  }, [activeModule, foundationState.status, loadLiveApps]);
+
   const meta = useMemo(
     () => ADMIN_MODULES.find((m) => m.id === activeModule) ?? ADMIN_MODULES[0],
     [activeModule],
@@ -315,16 +417,6 @@ export function AdminModuleWorkspace({
 
   const normalizedLocal = localSearch.trim().toLowerCase();
   const normalizedGlobal = globalSearch.trim().toLowerCase();
-
-  const filteredApps = useMemo(() => {
-    return ADMIN_APPS.filter((item) => {
-      if (listingStatusFilter !== 'All' && item.status !== listingStatusFilter) return false;
-      if (!normalizedLocal) return true;
-      return `${item.title} ${item.category} ${item.publisher}`
-        .toLowerCase()
-        .includes(normalizedLocal);
-    });
-  }, [listingStatusFilter, normalizedLocal]);
 
   const filteredWebsites = useMemo(() => {
     return ADMIN_WEBSITES.filter((item) => {
@@ -508,6 +600,21 @@ export function AdminModuleWorkspace({
     publishersSearchApplied.length > 0 ||
     publishersVerificationFilter !== 'all' ||
     publishersStatusFilter !== 'all';
+
+  const resetAppsFilters = () => {
+    setAppsSearchInput('');
+    setAppsSearchApplied('');
+    setAppsStatusFilter('all');
+    setAppsPage(1);
+  };
+
+  const handleAppsSearchSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    setAppsSearchApplied(appsSearchInput.trim());
+    setAppsPage(1);
+  };
+
+  const hasActiveAppsFilter = appsSearchApplied.length > 0 || appsStatusFilter !== 'all';
 
   return (
     <div className="adm-workspace">
@@ -1400,15 +1507,253 @@ export function AdminModuleWorkspace({
         </AdminGlassPanel>
       )}
 
-      {(activeModule === 'apps_management' || activeModule === 'website_management') && (
+      {activeModule === 'apps_management' && (
         <AdminGlassPanel
-          title={
-            activeModule === 'apps_management'
-              ? 'Android Apps Registry (Demo)'
-              : 'Websites Registry (Demo)'
+          title="Android Apps Registry"
+          subtitle="Source: GET /api/v1/admin/apps (Cloudflare D1)"
+          badge={
+            foundationState.status === 'preview'
+              ? 'UI PREVIEW ONLY'
+              : appsState.status === 'success'
+                ? 'LIVE D1 DATA'
+                : appsState.status === 'loading'
+                  ? 'LOADING'
+                  : appsState.status === 'error'
+                    ? 'API ERROR'
+                    : 'LIVE API'
           }
-          badge={activeModule === 'apps_management' ? 'ANDROID APPS' : 'WEBSITES'}
+          actions={
+            foundationState.status !== 'preview' ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={appsState.status === 'loading'}
+                onClick={() => {
+                  void loadLiveApps();
+                }}
+              >
+                {appsState.status === 'loading' ? 'Loading...' : 'Refresh Apps'}
+              </button>
+            ) : (
+              <Link to="/login" className="btn btn-primary">
+                Login as Admin
+              </Link>
+            )
+          }
         >
+          {foundationState.status === 'preview' ? (
+            <div className="adm-empty" role="note">
+              <AdminStatusBadge tone="warn" label="NOT AUTHENTICATED // UI PREVIEW" />
+              <p className="adm-empty__title">Live Apps Registry Disabled in UI Preview</p>
+              <p className="adm-empty__desc">
+                Viewing Android app listings from D1 requires an authenticated Administrator session
+                with <code>module.apps</code> permission.
+              </p>
+              <Link to="/login" className="btn btn-primary">
+                Go to Login
+              </Link>
+            </div>
+          ) : (
+            <>
+              <form className="adm-toolbar" onSubmit={handleAppsSearchSubmit}>
+                <div className="adm-row-btns" style={{ flex: '1 1 280px' }}>
+                  <input
+                    type="search"
+                    className="adm-input"
+                    value={appsSearchInput}
+                    onChange={(e) => setAppsSearchInput(e.target.value)}
+                    placeholder="Search app title, slug, category, or publisher..."
+                    aria-label="Search Android apps"
+                    maxLength={100}
+                  />
+                  <button type="submit" className="btn btn-secondary">
+                    Search
+                  </button>
+                  {hasActiveAppsFilter && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={resetAppsFilters}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <div className="adm-tabs" role="group" aria-label="Filter apps by status">
+                  {(['all', 'Pending', 'Approved', 'Rejected'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      className={`adm-tab ${appsStatusFilter === st ? 'adm-tab--active' : ''}`}
+                      onClick={() => {
+                        setAppsStatusFilter(st);
+                        setAppsPage(1);
+                      }}
+                    >
+                      {st === 'all' ? 'All' : st}
+                    </button>
+                  ))}
+                </div>
+              </form>
+
+              {appsState.status === 'loading' && (
+                <div className="adm-empty" role="status" aria-live="polite">
+                  <AdminStatusBadge tone="info" label="LOADING" />
+                  <p className="adm-empty__title">Loading Android apps...</p>
+                  <p className="adm-empty__desc">
+                    Querying Cloudflare D1 via /api/v1/admin/apps.
+                  </p>
+                </div>
+              )}
+
+              {appsState.status === 'error' && (
+                <div className="adm-empty" role="alert">
+                  <AdminStatusBadge
+                    tone="danger"
+                    label={
+                      appsState.httpStatus > 0
+                        ? `HTTP ${appsState.httpStatus} • ${appsState.code}`
+                        : appsState.code
+                    }
+                  />
+                  <p className="adm-empty__title">{appsState.message}</p>
+                  <p className="adm-empty__desc">
+                    {appsState.httpStatus === 401 || appsState.httpStatus === 403
+                      ? 'Requires an authenticated Administrator session with module.apps permission.'
+                      : 'Could not retrieve app listings from the backend API.'}
+                    {appsState.requestId ? ` (Request ID: ${appsState.requestId})` : ''}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      void loadLiveApps();
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {appsState.status === 'success' && appsState.data.items.length === 0 && (
+                <AdminEmptyState
+                  title="No apps found"
+                  message={
+                    hasActiveAppsFilter
+                      ? 'No Android app listings matched your search or status filter.'
+                      : 'No Android app listings exist in the database yet.'
+                  }
+                  onReset={hasActiveAppsFilter ? resetAppsFilters : undefined}
+                />
+              )}
+
+              {appsState.status === 'success' && appsState.data.items.length > 0 && (
+                <>
+                  <div className="adm-table-wrap">
+                    <table className="adm-table">
+                      <thead>
+                        <tr>
+                          <th>App Listing</th>
+                          <th>Category</th>
+                          <th>Publisher / Owner</th>
+                          <th>Status</th>
+                          <th>Rating &amp; Reviews</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {appsState.data.items.map((app) => (
+                          <tr key={app.id}>
+                            <td>
+                              <strong>{app.title}</strong>
+                              <div className="adm-table__sub">
+                                /{app.slug} • Created: {app.createdAt.slice(0, 10)}
+                              </div>
+                              <div className="adm-table__sub">{app.tagline}</div>
+                            </td>
+                            <td>
+                              <strong>{app.category.name}</strong>
+                              <div className="adm-table__sub">{app.category.code}</div>
+                            </td>
+                            <td>
+                              <strong>{app.publisher.name}</strong>
+                              <div className="adm-table__sub">@{app.publisher.username}</div>
+                              {app.publisher.isPublisher && (
+                                <AdminStatusBadge tone="info" label="Verified Publisher" />
+                              )}
+                            </td>
+                            <td>
+                              <AdminStatusBadge
+                                tone={
+                                  app.status === 'Approved'
+                                    ? 'ok'
+                                    : app.status === 'Rejected'
+                                      ? 'danger'
+                                      : 'warn'
+                                }
+                                label={app.status}
+                              />
+                            </td>
+                            <td>
+                              ★ {app.avgRating.toFixed(1)} ({app.reviewCount})
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled
+                                title="Listing moderation (approve/reject/edit/delete) will be implemented in the Moderation Workflow task"
+                              >
+                                Actions Pending
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div
+                    className="adm-list-row"
+                    style={{ marginTop: '0.85rem' }}
+                    aria-label="Apps pagination"
+                  >
+                    <span className="adm-note">
+                      Showing {appsState.data.items.length} of{' '}
+                      {appsState.data.pagination.total.toLocaleString()} apps • Page{' '}
+                      {appsState.data.pagination.page} of{' '}
+                      {Math.max(1, appsState.data.pagination.totalPages)} • Request ID:{' '}
+                      {appsState.requestId}
+                    </span>
+                    <div className="adm-row-btns">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!appsState.data.pagination.hasPreviousPage}
+                        onClick={() => setAppsPage((prev) => Math.max(1, prev - 1))}
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!appsState.data.pagination.hasNextPage}
+                        onClick={() => setAppsPage((prev) => prev + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </AdminGlassPanel>
+      )}
+
+      {activeModule === 'website_management' && (
+        <AdminGlassPanel title="Websites Registry (Demo)" badge="WEBSITES">
           <div className="adm-toolbar">
             <input
               type="search"
@@ -1432,7 +1777,7 @@ export function AdminModuleWorkspace({
             </div>
           </div>
 
-          {(activeModule === 'apps_management' ? filteredApps : filteredWebsites).length === 0 ? (
+          {filteredWebsites.length === 0 ? (
             <AdminEmptyState
               title="No listings matched"
               message="Clear active search or status filter."
@@ -1452,36 +1797,34 @@ export function AdminModuleWorkspace({
                   </tr>
                 </thead>
                 <tbody>
-                  {(activeModule === 'apps_management' ? filteredApps : filteredWebsites).map(
-                    (item) => (
-                      <tr key={item.id}>
-                        <td>
-                          <strong>{item.title}</strong>
-                          <div className="adm-table__sub">{item.domain}</div>
-                        </td>
-                        <td>{item.category}</td>
-                        <td>{item.publisher}</td>
-                        <td>
-                          <AdminStatusBadge
-                            tone={item.status === 'Approved' ? 'ok' : 'warn'}
-                            label={item.status}
-                          />
-                        </td>
-                        <td>
-                          ★ {item.rating} ({item.reviews})
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-secondary"
-                            onClick={() => onPreviewAction(`Inspect listing ${item.title}`)}
-                          >
-                            Inspect
-                          </button>
-                        </td>
-                      </tr>
-                    ),
-                  )}
+                  {filteredWebsites.map((item) => (
+                    <tr key={item.id}>
+                      <td>
+                        <strong>{item.title}</strong>
+                        <div className="adm-table__sub">{item.domain}</div>
+                      </td>
+                      <td>{item.category}</td>
+                      <td>{item.publisher}</td>
+                      <td>
+                        <AdminStatusBadge
+                          tone={item.status === 'Approved' ? 'ok' : 'warn'}
+                          label={item.status}
+                        />
+                      </td>
+                      <td>
+                        ★ {item.rating} ({item.reviews})
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => onPreviewAction(`Inspect listing ${item.title}`)}
+                        >
+                          Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
