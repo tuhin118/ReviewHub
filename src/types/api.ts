@@ -232,3 +232,40 @@ export interface AdminAppsListData {
   pagination: AdminUsersPagination;
   filters: AdminAppsFilters;
 }
+
+export interface AdminWebsiteListItem {
+  id: string;
+  slug: string;
+  type: 'website';
+  title: string;
+  tagline: string;
+  officialUrl: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  avgRating: number;
+  reviewCount: number;
+  createdAt: string;
+  updatedAt: string;
+  category: {
+    id: string;
+    slug: string;
+    name: string;
+    code: string;
+  };
+  publisher: {
+    id: string;
+    name: string;
+    username: string;
+    isPublisher: boolean;
+  };
+}
+
+export interface AdminWebsitesFilters {
+  search: string;
+  status: 'all' | 'Pending' | 'Approved' | 'Rejected';
+}
+
+export interface AdminWebsitesListData {
+  items: AdminWebsiteListItem[];
+  pagination: AdminUsersPagination;
+  filters: AdminWebsitesFilters;
+}
