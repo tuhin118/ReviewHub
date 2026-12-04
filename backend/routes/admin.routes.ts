@@ -6,6 +6,7 @@ import {
   releaseBootstrapSlot,
 } from '../db/queries/auth.queries';
 import { recordAuditLog, recordSecurityEvent } from '../db/queries/security.queries';
+import { handleListAdminApps } from '../lib/adminApps';
 import { handleListAdminPublishers } from '../lib/adminPublishers';
 import { handleListAdminUsers } from '../lib/adminUsers';
 import { constantTimeStringDigestEqual, hashPassword } from '../lib/crypto';
@@ -31,7 +32,7 @@ const ADMIN_MODULES_READINESS = [
   { id: 1, key: 'dashboard', permission: 'module.dashboard', status: 'foundation_ready' },
   { id: 2, key: 'user_management', permission: 'module.users', status: 'live_read_ready' },
   { id: 3, key: 'publisher_management', permission: 'module.publishers', status: 'live_read_ready' },
-  { id: 4, key: 'apps_management', permission: 'module.apps', status: 'schema_ready' },
+  { id: 4, key: 'apps_management', permission: 'module.apps', status: 'live_read_ready' },
   { id: 5, key: 'website_management', permission: 'module.websites', status: 'schema_ready' },
   { id: 6, key: 'reviews_management', permission: 'module.reviews', status: 'schema_ready' },
   { id: 7, key: 'ratings_management', permission: 'module.ratings', status: 'schema_ready' },
@@ -88,6 +89,16 @@ export function registerAdminRoutes(router: ApiRouter): void {
   router.get('/api/v1/admin/publishers', async (ctx) => {
     const db = createDbClient(ctx.env.DB);
     const result = await handleListAdminPublishers(ctx, {
+      db,
+      requirePermission: requireAdminPermission,
+    });
+
+    return jsonSuccess(result, ctx.requestId);
+  });
+
+  router.get('/api/v1/admin/apps', async (ctx) => {
+    const db = createDbClient(ctx.env.DB);
+    const result = await handleListAdminApps(ctx, {
       db,
       requirePermission: requireAdminPermission,
     });
