@@ -27,6 +27,7 @@ import type {
   AdminAppsListData,
   AdminPublishersListData,
   AdminUsersListData,
+  AdminWebsitesListData,
 } from '../../types/api';
 import {
   AdminEmptyState,
@@ -94,6 +95,22 @@ type AdminAppsFetchState =
       requestId: string;
     };
 
+type AdminWebsitesFetchState =
+  | { status: 'idle' }
+  | { status: 'loading' }
+  | {
+      status: 'error';
+      code: string;
+      httpStatus: number;
+      message: string;
+      requestId?: string;
+    }
+  | {
+      status: 'success';
+      data: AdminWebsitesListData;
+      requestId: string;
+    };
+
 const LOADING_KPI_LABELS = [
   'Total Users',
   'Categories',
@@ -107,6 +124,7 @@ const LOADING_KPI_LABELS = [
 const USERS_PAGE_LIMIT = 20;
 const PUBLISHERS_PAGE_LIMIT = 20;
 const APPS_PAGE_LIMIT = 20;
+const WEBSITES_PAGE_LIMIT = 20;
 
 export function AdminModuleWorkspace({
   activeModule,
@@ -118,7 +136,6 @@ export function AdminModuleWorkspace({
   onPreviewAction,
 }: AdminModuleWorkspaceProps) {
   const [localSearch, setLocalSearch] = useState('');
-  const [listingStatusFilter, setListingStatusFilter] = useState<string>('All');
   const [reviewStatusFilter, setReviewStatusFilter] = useState<string>('All');
   const [approvalFilter, setApprovalFilter] = useState<string>('All');
   const [banFilter, setBanFilter] = useState<string>('All');
@@ -167,10 +184,20 @@ export function AdminModuleWorkspace({
   const [appsPage, setAppsPage] = useState(1);
   const [appsState, setAppsState] = useState<AdminAppsFetchState>({ status: 'idle' });
 
+  // Module 05: Live Website Management State
+  const [websitesSearchInput, setWebsitesSearchInput] = useState('');
+  const [websitesSearchApplied, setWebsitesSearchApplied] = useState('');
+  const [websitesStatusFilter, setWebsitesStatusFilter] = useState<
+    'all' | 'Pending' | 'Approved' | 'Rejected'
+  >('all');
+  const [websitesPage, setWebsitesPage] = useState(1);
+  const [websitesState, setWebsitesState] = useState<AdminWebsitesFetchState>({ status: 'idle' });
+
   const isMountedRef = useRef(true);
   const usersRequestSeqRef = useRef(0);
   const publishersRequestSeqRef = useRef(0);
   const appsRequestSeqRef = useRef(0);
+  const websitesRequestSeqRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -214,6 +241,18 @@ export function AdminModuleWorkspace({
 
     return () => window.clearTimeout(timer);
   }, [appsSearchInput, appsSearchApplied]);
+
+  useEffect(() => {
+    const trimmed = websitesSearchInput.trim();
+    if (trimmed === websitesSearchApplied) return;
+
+    const timer = window.setTimeout(() => {
+      setWebsitesSearchApplied(trimmed);
+      setWebsitesPage(1);
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [websitesSearchInput, websitesSearchApplied]);
 
   const loadLiveUsers = useCallback(async () => {
     if (activeModule !== 'user_management' || foundationState.status === 'preview') {
@@ -389,6 +428,64 @@ export function AdminModuleWorkspace({
     }
   }, [activeModule, foundationState.status, appsPage, appsSearchApplied, appsStatusFilter]);
 
+  const loadLiveWebsites = useCallback(async () => {
+    if (activeModule !== 'website_management' || foundationState.status === 'preview') {
+      return;
+    }
+
+    const requestSeq = websitesRequestSeqRef.current + 1;
+    websitesRequestSeqRef.current = requestSeq;
+    setWebsitesState({ status: 'loading' });
+
+    const params = new URLSearchParams({
+      page: String(websitesPage),
+      limit: String(WEBSITES_PAGE_LIMIT),
+    });
+
+    if (websitesSearchApplied) params.set('search', websitesSearchApplied);
+    if (websitesStatusFilter !== 'all') params.set('status', websitesStatusFilter);
+
+    try {
+      const response = await apiRequest<AdminWebsitesListData>(
+        `/admin/websites?${params.toString()}`,
+      );
+      if (!isMountedRef.current || websitesRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      setWebsitesState({
+        status: 'success',
+        data: response.data,
+        requestId: response.requestId,
+      });
+    } catch (error) {
+      if (!isMountedRef.current || websitesRequestSeqRef.current !== requestSeq) {
+        return;
+      }
+      if (error instanceof ApiClientError) {
+        setWebsitesState({
+          status: 'error',
+          code: error.code,
+          httpStatus: error.status,
+          message: error.message,
+          requestId: error.requestId,
+        });
+        return;
+      }
+      setWebsitesState({
+        status: 'error',
+        code: 'REQUEST_FAILED',
+        httpStatus: 0,
+        message: 'Unable to load websites from the backend API.',
+      });
+    }
+  }, [
+    activeModule,
+    foundationState.status,
+    websitesPage,
+    websitesSearchApplied,
+    websitesStatusFilter,
+  ]);
+
   useEffect(() => {
     if (activeModule === 'user_management' && foundationState.status !== 'preview') {
       void loadLiveUsers();
@@ -407,6 +504,12 @@ export function AdminModuleWorkspace({
     }
   }, [activeModule, foundationState.status, loadLiveApps]);
 
+  useEffect(() => {
+    if (activeModule === 'website_management' && foundationState.status !== 'preview') {
+      void loadLiveWebsites();
+    }
+  }, [activeModule, foundationState.status, loadLiveWebsites]);
+
   const meta = useMemo(
     () => ADMIN_MODULES.find((m) => m.id === activeModule) ?? ADMIN_MODULES[0],
     [activeModule],
@@ -414,16 +517,6 @@ export function AdminModuleWorkspace({
 
   const normalizedLocal = localSearch.trim().toLowerCase();
   const normalizedGlobal = globalSearch.trim().toLowerCase();
-
-  const filteredWebsites = useMemo(() => {
-    return ADMIN_WEBSITES.filter((item) => {
-      if (listingStatusFilter !== 'All' && item.status !== listingStatusFilter) return false;
-      if (!normalizedLocal) return true;
-      return `${item.title} ${item.category} ${item.publisher}`
-        .toLowerCase()
-        .includes(normalizedLocal);
-    });
-  }, [listingStatusFilter, normalizedLocal]);
 
   const filteredReviews = useMemo(() => {
     return ADMIN_REVIEWS.filter((r) => {
@@ -547,7 +640,6 @@ export function AdminModuleWorkspace({
 
   const resetLocalFilters = () => {
     setLocalSearch('');
-    setListingStatusFilter('All');
     setReviewStatusFilter('All');
     setApprovalFilter('All');
     setBanFilter('All');
@@ -612,6 +704,21 @@ export function AdminModuleWorkspace({
   };
 
   const hasActiveAppsFilter = appsSearchApplied.length > 0 || appsStatusFilter !== 'all';
+
+  const resetWebsitesFilters = () => {
+    setWebsitesSearchInput('');
+    setWebsitesSearchApplied('');
+    setWebsitesStatusFilter('all');
+    setWebsitesPage(1);
+  };
+
+  const handleWebsitesSearchSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    setWebsitesSearchApplied(websitesSearchInput.trim());
+    setWebsitesPage(1);
+  };
+
+  const hasActiveWebsitesFilter = websitesSearchApplied.length > 0 || websitesStatusFilter !== 'all';
 
   return (
     <div className="adm-workspace">
@@ -1750,81 +1857,247 @@ export function AdminModuleWorkspace({
       )}
 
       {activeModule === 'website_management' && (
-        <AdminGlassPanel title="Websites Registry (Demo)" badge="WEBSITES">
-          <div className="adm-toolbar">
-            <input
-              type="search"
-              className="adm-input"
-              value={localSearch}
-              onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="Search title, category, or publisher..."
-              aria-label="Filter listings"
-            />
-            <div className="adm-tabs">
-              {['All', 'Approved', 'Pending', 'Rejected'].map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  className={`adm-tab ${listingStatusFilter === st ? 'adm-tab--active' : ''}`}
-                  onClick={() => setListingStatusFilter(st)}
-                >
-                  {st}
-                </button>
-              ))}
+        <AdminGlassPanel
+          title="Websites Registry"
+          subtitle="Source: GET /api/v1/admin/websites (Cloudflare D1)"
+          badge={
+            foundationState.status === 'preview'
+              ? 'UI PREVIEW ONLY'
+              : websitesState.status === 'success'
+                ? 'LIVE D1 DATA'
+                : websitesState.status === 'loading'
+                  ? 'LOADING'
+                  : websitesState.status === 'error'
+                    ? 'API ERROR'
+                    : 'LIVE API'
+          }
+          actions={
+            foundationState.status !== 'preview' ? (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={websitesState.status === 'loading'}
+                onClick={() => {
+                  void loadLiveWebsites();
+                }}
+              >
+                {websitesState.status === 'loading' ? 'Loading...' : 'Refresh Websites'}
+              </button>
+            ) : (
+              <Link to="/login" className="btn btn-primary">
+                Login as Admin
+              </Link>
+            )
+          }
+        >
+          {foundationState.status === 'preview' ? (
+            <div className="adm-empty" role="note">
+              <AdminStatusBadge tone="warn" label="NOT AUTHENTICATED // UI PREVIEW" />
+              <p className="adm-empty__title">Live Websites Registry Disabled in UI Preview</p>
+              <p className="adm-empty__desc">
+                Viewing website listings from D1 requires an authenticated Administrator session with{' '}
+                <code>module.websites</code> permission.
+              </p>
+              <Link to="/login" className="btn btn-primary">
+                Go to Login
+              </Link>
             </div>
-          </div>
-
-          {filteredWebsites.length === 0 ? (
-            <AdminEmptyState
-              title="No listings matched"
-              message="Clear active search or status filter."
-              onReset={resetLocalFilters}
-            />
           ) : (
-            <div className="adm-table-wrap">
-              <table className="adm-table">
-                <thead>
-                  <tr>
-                    <th>Listing</th>
-                    <th>Category</th>
-                    <th>Publisher</th>
-                    <th>Status</th>
-                    <th>Rating</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredWebsites.map((item) => (
-                    <tr key={item.id}>
-                      <td>
-                        <strong>{item.title}</strong>
-                        <div className="adm-table__sub">{item.domain}</div>
-                      </td>
-                      <td>{item.category}</td>
-                      <td>{item.publisher}</td>
-                      <td>
-                        <AdminStatusBadge
-                          tone={item.status === 'Approved' ? 'ok' : 'warn'}
-                          label={item.status}
-                        />
-                      </td>
-                      <td>
-                        ★ {item.rating} ({item.reviews})
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => onPreviewAction(`Inspect listing ${item.title}`)}
-                        >
-                          Inspect
-                        </button>
-                      </td>
-                    </tr>
+            <>
+              <form className="adm-toolbar" onSubmit={handleWebsitesSearchSubmit}>
+                <div className="adm-row-btns" style={{ flex: '1 1 280px' }}>
+                  <input
+                    type="search"
+                    className="adm-input"
+                    value={websitesSearchInput}
+                    onChange={(e) => setWebsitesSearchInput(e.target.value)}
+                    placeholder="Search website title, URL, slug, category, or publisher..."
+                    aria-label="Search websites"
+                    maxLength={100}
+                  />
+                  <button type="submit" className="btn btn-secondary">
+                    Search
+                  </button>
+                  {hasActiveWebsitesFilter && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={resetWebsitesFilters}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <div className="adm-tabs" role="group" aria-label="Filter websites by status">
+                  {(['all', 'Pending', 'Approved', 'Rejected'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      className={`adm-tab ${websitesStatusFilter === st ? 'adm-tab--active' : ''}`}
+                      onClick={() => {
+                        setWebsitesStatusFilter(st);
+                        setWebsitesPage(1);
+                      }}
+                    >
+                      {st === 'all' ? 'All' : st}
+                    </button>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </div>
+              </form>
+
+              {websitesState.status === 'loading' && (
+                <div className="adm-empty" role="status" aria-live="polite">
+                  <AdminStatusBadge tone="info" label="LOADING" />
+                  <p className="adm-empty__title">Loading websites...</p>
+                  <p className="adm-empty__desc">
+                    Querying Cloudflare D1 via /api/v1/admin/websites.
+                  </p>
+                </div>
+              )}
+
+              {websitesState.status === 'error' && (
+                <div className="adm-empty" role="alert">
+                  <AdminStatusBadge
+                    tone="danger"
+                    label={
+                      websitesState.httpStatus > 0
+                        ? `HTTP ${websitesState.httpStatus} • ${websitesState.code}`
+                        : websitesState.code
+                    }
+                  />
+                  <p className="adm-empty__title">{websitesState.message}</p>
+                  <p className="adm-empty__desc">
+                    {websitesState.httpStatus === 401 || websitesState.httpStatus === 403
+                      ? 'Requires an authenticated Administrator session with module.websites permission.'
+                      : 'Could not retrieve website listings from the backend API.'}
+                    {websitesState.requestId ? ` (Request ID: ${websitesState.requestId})` : ''}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      void loadLiveWebsites();
+                    }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {websitesState.status === 'success' && websitesState.data.items.length === 0 && (
+                <AdminEmptyState
+                  title="No websites found"
+                  message={
+                    hasActiveWebsitesFilter
+                      ? 'No website listings matched your search or status filter.'
+                      : 'No website listings exist in the database yet.'
+                  }
+                  onReset={hasActiveWebsitesFilter ? resetWebsitesFilters : undefined}
+                />
+              )}
+
+              {websitesState.status === 'success' && websitesState.data.items.length > 0 && (
+                <>
+                  <div className="adm-table-wrap">
+                    <table className="adm-table">
+                      <thead>
+                        <tr>
+                          <th>Website Listing</th>
+                          <th>Category</th>
+                          <th>Publisher / Owner</th>
+                          <th>Status</th>
+                          <th>Rating &amp; Reviews</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {websitesState.data.items.map((site) => (
+                          <tr key={site.id}>
+                            <td>
+                              <strong>{site.title}</strong>
+                              <div className="adm-table__sub">
+                                /{site.slug} • Created: {site.createdAt.slice(0, 10)}
+                              </div>
+                              <div className="adm-table__sub">{site.officialUrl}</div>
+                              <div className="adm-table__sub">{site.tagline}</div>
+                            </td>
+                            <td>
+                              <strong>{site.category.name}</strong>
+                              <div className="adm-table__sub">{site.category.code}</div>
+                            </td>
+                            <td>
+                              <strong>{site.publisher.name}</strong>
+                              <div className="adm-table__sub">@{site.publisher.username}</div>
+                              {site.publisher.isPublisher && (
+                                <AdminStatusBadge tone="info" label="Verified Publisher" />
+                              )}
+                            </td>
+                            <td>
+                              <AdminStatusBadge
+                                tone={
+                                  site.status === 'Approved'
+                                    ? 'ok'
+                                    : site.status === 'Rejected'
+                                      ? 'danger'
+                                      : 'warn'
+                                }
+                                label={site.status}
+                              />
+                            </td>
+                            <td>
+                              ★ {site.avgRating.toFixed(1)} ({site.reviewCount})
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                disabled
+                                title="Listing moderation (approve/reject/edit/delete) will be implemented in the Moderation Workflow task"
+                              >
+                                Actions Pending
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div
+                    className="adm-list-row"
+                    style={{ marginTop: '0.85rem' }}
+                    aria-label="Websites pagination"
+                  >
+                    <span className="adm-note">
+                      Showing {websitesState.data.items.length} of{' '}
+                      {websitesState.data.pagination.total.toLocaleString()} websites • Page{' '}
+                      {websitesState.data.pagination.page} of{' '}
+                      {Math.max(1, websitesState.data.pagination.totalPages)} • Request ID:{' '}
+                      {websitesState.requestId}
+                    </span>
+                    <div className="adm-row-btns">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!websitesState.data.pagination.hasPreviousPage}
+                        onClick={() => setWebsitesPage((prev) => Math.max(1, prev - 1))}
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        disabled={!websitesState.data.pagination.hasNextPage}
+                        onClick={() => setWebsitesPage((prev) => prev + 1)}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </>
           )}
         </AdminGlassPanel>
       )}
