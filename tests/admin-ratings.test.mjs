@@ -356,3 +356,53 @@ test('14. Frontend integrates live ratings API and keeps all other Admin modules
   assert.match(workspace, /apiRequest<AdminAppsListData>\(\s*`\/admin\/apps\?/);
   assert.match(workspace, /apiRequest<AdminWebsitesListData>\(\s*`\/admin\/websites\?/);
 });
+
+test('15. Review title search returns matching rating record with exact reviewTitle', async () => {
+  const res = await handleListAdminRatings(
+    createMockCtx(`?search=${encodeURIComponent('Top authenticator')}`),
+    {
+      db: createInMemoryRatingsDb(SAMPLE_REVIEWS, SAMPLE_LISTINGS, SAMPLE_USERS),
+      requirePermission: async () => ({ id: 'u-admin' }),
+    },
+  );
+
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0].id, 'rat-101');
+  assert.equal(res.items[0].reviewTitle, 'Top authenticator');
+});
+
+test('16. Status filter supports Approved and Rejected records separately', async () => {
+  const reviewsWithRejected = [
+    ...SAMPLE_REVIEWS,
+    {
+      id: 'rat-104',
+      listing_id: 'lst-app-1',
+      user_id: 'u-rev-2',
+      rating: 2,
+      title: 'Rejected spam rating',
+      status: 'Rejected',
+      helpful_count: 0,
+      created_at: '2026-12-06T08:00:00.000Z',
+      updated_at: '2026-12-06T08:00:00.000Z',
+    },
+  ];
+
+  const approvedRes = await handleListAdminRatings(createMockCtx('?status=approved'), {
+    db: createInMemoryRatingsDb(reviewsWithRejected, SAMPLE_LISTINGS, SAMPLE_USERS),
+    requirePermission: async () => ({ id: 'u-admin' }),
+  });
+
+  assert.equal(approvedRes.items.length, 2);
+  assert.equal(approvedRes.filters.status, 'Approved');
+  assert.ok(approvedRes.items.every((item) => item.status === 'Approved'));
+
+  const rejectedRes = await handleListAdminRatings(createMockCtx('?status=rejected'), {
+    db: createInMemoryRatingsDb(reviewsWithRejected, SAMPLE_LISTINGS, SAMPLE_USERS),
+    requirePermission: async () => ({ id: 'u-admin' }),
+  });
+
+  assert.equal(rejectedRes.items.length, 1);
+  assert.equal(rejectedRes.items[0].id, 'rat-104');
+  assert.equal(rejectedRes.items[0].status, 'Rejected');
+  assert.equal(rejectedRes.filters.status, 'Rejected');
+});
