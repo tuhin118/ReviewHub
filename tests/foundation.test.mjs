@@ -32,8 +32,9 @@ test('Phase 1 Static: CI workflow uses Node 24, checkout@v4, setup-node@v4, appr
   assert.doesNotMatch(workflow, /d1\s+migrations\s+apply/i);
 });
 
-test('Phase 1 Static: wrangler.toml documents runtime secret names without plaintext secrets, dummy D1 IDs, or R2 bindings', () => {
+test('Phase 1 Static: wrangler.toml configures real D1 binding matching Env.DB and documents runtime secret names without plaintext secrets or R2 bindings', () => {
   const wrangler = readRepoFile('wrangler.toml');
+  const envTs = readRepoFile('backend/types/env.ts');
 
   for (const secretName of [
     'TURNSTILE_SECRET_KEY',
@@ -47,8 +48,14 @@ test('Phase 1 Static: wrangler.toml documents runtime secret names without plain
   }
 
   assert.doesNotMatch(wrangler, /^\s*\[\[r2_buckets\]\]/m);
-  assert.doesNotMatch(wrangler, /^\s*\[\[d1_databases\]\]/m);
-  assert.doesNotMatch(wrangler, /^\s*database_id\s*=/m);
+  assert.match(wrangler, /^\s*\[\[d1_databases\]\]/m);
+  assert.match(wrangler, /^\s*binding\s*=\s*"DB"/m);
+  assert.match(wrangler, /^\s*database_name\s*=\s*"reviewhub-db"/m);
+  assert.match(
+    wrangler,
+    /^\s*database_id\s*=\s*"a36d7ac5-80bb-4289-b6e6-fcda87d489c7"/m,
+  );
+  assert.match(envTs, /\bDB:\s*D1Database\b/);
   assert.doesNotMatch(
     wrangler,
     /^\s*(?:TURNSTILE_SECRET_KEY|PASSWORD_PEPPER|ADMIN_BOOTSTRAP_SECRET|BREVO_API_KEY|NEXORA_AI_API_KEY|XELVOR_AI_API_KEY)\s*=/m,
