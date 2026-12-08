@@ -6,10 +6,11 @@ pages_build_output_dir = "dist"
 ENVIRONMENT = "production"
 APP_NAME = "ReviewHub"
 
-# Configure the D1 binding ("DB" -> "reviewhub-db") in Cloudflare Pages Dashboard:
-# Settings -> Bindings -> Add -> D1 database binding
-# (Or add [[d1_databases]] here ONLY after creating the DB and inserting the real database_id.)
-#
+[[d1_databases]]
+binding = "DB"
+database_name = "reviewhub-db"
+database_id = "a36d7ac5-80bb-4289-b6e6-fcda87d489c7"
+
 # Configure Runtime Secrets in Cloudflare Pages Dashboard:
 # Settings -> Environment variables -> Add variable -> Encrypt
 # Phase 1-2 Active / Auth Secrets:
