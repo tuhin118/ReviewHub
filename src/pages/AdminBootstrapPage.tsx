@@ -4,9 +4,8 @@ import { Footer } from '../components/Footer';
 import { Navbar } from '../components/Navbar';
 import { EnvBackdrop } from '../components/scifi/EnvBackdrop';
 import {
-  classifyBootstrapError,
   createBootstrapSubmitter,
-  validateAdminBootstrapInput,
+  executeBootstrapSubmission,
   type BootstrapErrorInfo,
 } from '../lib/adminBootstrap';
 import type { AdminBootstrapData } from '../types/api';
@@ -38,11 +37,14 @@ export default function AdminBootstrapPage() {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      setPassword('');
-      setConfirmPassword('');
-      setBootstrapSecret('');
     };
   }, []);
+
+  const clearSensitiveInputs = () => {
+    setPassword('');
+    setConfirmPassword('');
+    setBootstrapSecret('');
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -50,54 +52,41 @@ export default function AdminBootstrapPage() {
 
     setErrorBanner(null);
 
-    const validation = validateAdminBootstrapInput({
-      name,
-      email,
-      password,
-      confirmPassword,
-      bootstrapSecret,
-    });
-
-    if (!validation.ok) {
-      setErrorBanner({
-        status: 400,
-        code: 'VALIDATION_ERROR',
-        kind: 'validation',
-        message: validation.message,
-        alreadyBootstrapped: false,
-      });
-      return;
-    }
-
-    submittingRef.current = true;
-    setIsSubmitting(true);
-
-    try {
-      const response = await submitterRef.current.submit(validation.payload);
-      if (!isMountedRef.current) return;
-
-      // Clear sensitive inputs immediately after successful bootstrap
-      setPassword('');
-      setConfirmPassword('');
-      setBootstrapSecret('');
-      setIsCompleted(true);
-      setSuccessResult(response);
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      const classified = classifyBootstrapError(err);
-      setErrorBanner(classified);
-      if (classified.alreadyBootstrapped) {
-        setPassword('');
-        setConfirmPassword('');
-        setBootstrapSecret('');
-        setIsCompleted(true);
-      }
-    } finally {
-      submittingRef.current = false;
-      if (isMountedRef.current) {
-        setIsSubmitting(false);
-      }
-    }
+    await executeBootstrapSubmission(
+      {
+        name,
+        email,
+        password,
+        confirmPassword,
+        bootstrapSecret,
+      },
+      submitterRef.current,
+      {
+        isMounted: () => isMountedRef.current,
+        onStart: () => {
+          submittingRef.current = true;
+          setIsSubmitting(true);
+        },
+        onClearSensitiveInputs: clearSensitiveInputs,
+        onValidationError: (validationError) => {
+          setErrorBanner(validationError);
+        },
+        onSuccess: (response) => {
+          setIsCompleted(true);
+          setSuccessResult(response);
+        },
+        onApiError: (apiError) => {
+          setErrorBanner(apiError);
+          if (apiError.alreadyBootstrapped) {
+            setIsCompleted(true);
+          }
+        },
+        onFinish: () => {
+          submittingRef.current = false;
+          setIsSubmitting(false);
+        },
+      },
+    );
   };
 
   return (
@@ -134,6 +123,8 @@ export default function AdminBootstrapPage() {
                       : `Bootstrap Error (${errorBanner.code}):`}
                   </strong>{' '}
                   {errorBanner.message}
+                  {errorBanner.reenterSensitiveHint &&
+                    ' Password, Confirm Password, and Bootstrap Secret have been cleared — please re-enter them to try again.'}
                 </div>
               </div>
             )}
