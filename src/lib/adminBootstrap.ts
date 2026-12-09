@@ -22,6 +22,7 @@ export interface BootstrapErrorInfo {
   kind: 'network' | 'config' | 'forbidden' | 'validation' | 'server';
   message: string;
   alreadyBootstrapped: boolean;
+  reenterSensitiveHint: boolean;
 }
 
 export type BootstrapRequestFn = <T>(
@@ -50,8 +51,8 @@ export function validateAdminBootstrapInput(
     return { ok: false, message: 'Password and Confirm Password do not match.' };
   }
 
-  const bootstrapSecret = input.bootstrapSecret.trim();
-  if (bootstrapSecret.length < 24) {
+  // Preserve exact bootstrapSecret characters without trimming or normalizing
+  if (input.bootstrapSecret.length < 24) {
     return {
       ok: false,
       message: 'Bootstrap secret must be at least 24 characters long.',
@@ -64,7 +65,7 @@ export function validateAdminBootstrapInput(
       name,
       email,
       password: input.password,
-      bootstrapSecret,
+      bootstrapSecret: input.bootstrapSecret,
     },
   };
 }
@@ -86,6 +87,7 @@ export function classifyBootstrapError(error: unknown): BootstrapErrorInfo {
         kind: 'network',
         message: 'Network error: Unable to reach ReviewHub API. Check your internet connection.',
         alreadyBootstrapped: false,
+        reenterSensitiveHint: true,
       };
     }
 
@@ -96,6 +98,7 @@ export function classifyBootstrapError(error: unknown): BootstrapErrorInfo {
         kind: 'config',
         message: err.message || 'Admin bootstrap is not enabled in this environment.',
         alreadyBootstrapped: false,
+        reenterSensitiveHint: true,
       };
     }
 
@@ -109,6 +112,7 @@ export function classifyBootstrapError(error: unknown): BootstrapErrorInfo {
           ? 'Initial Super Admin bootstrap has already been completed. This setup page can no longer be used.'
           : err.message || 'Bootstrap request was rejected.',
         alreadyBootstrapped,
+        reenterSensitiveHint: !alreadyBootstrapped,
       };
     }
 
@@ -119,6 +123,7 @@ export function classifyBootstrapError(error: unknown): BootstrapErrorInfo {
         kind: 'validation',
         message: err.message || 'Bootstrap validation failed.',
         alreadyBootstrapped: false,
+        reenterSensitiveHint: true,
       };
     }
 
@@ -128,6 +133,7 @@ export function classifyBootstrapError(error: unknown): BootstrapErrorInfo {
       kind: 'server',
       message: 'Server error while processing bootstrap request. Please try again.',
       alreadyBootstrapped: false,
+      reenterSensitiveHint: true,
     };
   }
 
@@ -137,6 +143,7 @@ export function classifyBootstrapError(error: unknown): BootstrapErrorInfo {
     kind: 'server',
     message: 'An unexpected error occurred while submitting the bootstrap request.',
     alreadyBootstrapped: false,
+    reenterSensitiveHint: true,
   };
 }
 
@@ -174,4 +181,48 @@ export function createBootstrapSubmitter(requestFn: BootstrapRequestFn = apiRequ
       }
     },
   };
+}
+
+export async function executeBootstrapSubmission(
+  input: AdminBootstrapFormInput,
+  submitter: ReturnType<typeof createBootstrapSubmitter>,
+  callbacks: {
+    isMounted: () => boolean;
+    onStart: () => void;
+    onClearSensitiveInputs: () => void;
+    onValidationError: (error: BootstrapErrorInfo) => void;
+    onSuccess: (response: { data: AdminBootstrapData; requestId: string }) => void;
+    onApiError: (error: BootstrapErrorInfo) => void;
+    onFinish: () => void;
+  },
+): Promise<void> {
+  const validation = validateAdminBootstrapInput(input);
+  if (!validation.ok) {
+    callbacks.onValidationError({
+      status: 400,
+      code: 'VALIDATION_ERROR',
+      kind: 'validation',
+      message: validation.message,
+      alreadyBootstrapped: false,
+      reenterSensitiveHint: false,
+    });
+    return;
+  }
+
+  callbacks.onStart();
+
+  try {
+    const response = await submitter.submit(validation.payload);
+    if (!callbacks.isMounted()) return;
+    callbacks.onClearSensitiveInputs();
+    callbacks.onSuccess(response);
+  } catch (err) {
+    if (!callbacks.isMounted()) return;
+    callbacks.onClearSensitiveInputs();
+    callbacks.onApiError(classifyBootstrapError(err));
+  } finally {
+    if (callbacks.isMounted()) {
+      callbacks.onFinish();
+    }
+  }
 }
