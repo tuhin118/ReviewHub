@@ -368,3 +368,10 @@ export interface AdminRatingsListData {
   pagination: AdminUsersPagination;
   filters: AdminRatingsFilters;
 }
+
+export interface AdminBootstrapData {
+  bootstrapped: true;
+  adminId: string;
+  assignedRole: 'super_admin';
+  nextAction: string;
+}
