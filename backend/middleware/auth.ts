@@ -1,3 +1,5 @@
+import type { D1Client } from '../db/client.ts';
+import { getUserPermissionCodes } from '../db/queries/admin.queries.ts';
 import {
   clearFailedLoginIfUnlocked,
   findActiveSessionUser,
@@ -5,27 +7,35 @@ import {
   recordFailedLoginAttemptAtomic,
   revokeAllSessionsForUser,
   revokeSessionById,
-} from '../db/queries/auth.queries';
-import { getUserPermissionCodes } from '../db/queries/admin.queries';
+  upgradeLegacyPasswordHashIfUnchanged,
+} from '../db/queries/auth.queries.ts';
 import {
   hasActiveUserBan,
   isIpBlocked,
   recordSecurityEvent,
-} from '../db/queries/security.queries';
-import type { D1Client } from '../db/client';
-import { sha256Hex, verifyPassword } from '../lib/crypto';
+} from '../db/queries/security.queries.ts';
+import { sha256Hex } from '../lib/crypto.ts';
 import {
   ForbiddenError,
   ServiceUnavailableError,
   UnauthorizedError,
   ValidationError,
-} from '../lib/errors';
-import type { ApiRequestContext, AuthenticatedUser, Env } from '../types/env';
+} from '../lib/errors.ts';
+import { verifyUserPasswordWithVersioning } from '../lib/pepper.ts';
+import type { ApiRequestContext, AuthenticatedUser, Env } from '../types/env.ts';
 
 const SESSION_COOKIE_NAME = 'rh_session';
 
 export function getClientIp(request: Request): string {
   return request.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
+}
+
+export function requireTrustedClientIp(request: Request, env: Env): string {
+  const ip = getClientIp(request);
+  if (env.ENVIRONMENT === 'production' && (ip === 'unknown' || !ip)) {
+    throw new ForbiddenError('Trusted client network address is required');
+  }
+  return ip;
 }
 
 export function extractSessionCookie(request: Request): string | null {
@@ -123,9 +133,23 @@ export async function verifyTurnstileIfConfigured(
     throw new ServiceUnavailableError('CAPTCHA verification service error');
   }
 
-  const result = (await verifyResponse.json()) as { success?: boolean };
+  const result = (await verifyResponse.json()) as {
+    success?: boolean;
+    hostname?: string;
+  };
   if (!result.success) {
     throw new ValidationError('CAPTCHA verification failed');
+  }
+
+  if (env.ENVIRONMENT === 'production' && env.APP_ORIGIN && result.hostname) {
+    try {
+      const expectedHost = new URL(env.APP_ORIGIN).hostname.toLowerCase();
+      if (result.hostname.toLowerCase() !== expectedHost) {
+        throw new ValidationError('CAPTCHA verification hostname mismatch');
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) throw err;
+    }
   }
 }
 
@@ -226,6 +250,7 @@ export async function authenticateCredentialsWithLockout(
   email: string;
   role: 'user' | 'admin';
   isPublisher: boolean;
+  verifiedPasswordHash: string;
 }> {
   const genericErrorMessage = 'Invalid email or password.';
   const user = await findUserForLogin(db, email);
@@ -256,9 +281,16 @@ export async function authenticateCredentialsWithLockout(
     throw new UnauthorizedError(genericErrorMessage);
   }
 
-  const passwordValid = await verifyPassword(password, user.password_hash, env.PASSWORD_PEPPER);
+  // Pepper missing / unknown version / canary mismatch throws 503 BEFORE touching failed_login_attempts
+  const verification = await verifyUserPasswordWithVersioning(
+    db,
+    env,
+    password,
+    user.password_hash,
+    { ipAddress, endpoint, userId: user.id },
+  );
 
-  if (!passwordValid) {
+  if (!verification.valid) {
     const updated = await recordFailedLoginAttemptAtomic(db, user.id);
     const lockedNow = updated?.locked_until !== null && updated !== null;
 
@@ -289,17 +321,53 @@ export async function authenticateCredentialsWithLockout(
     throw new UnauthorizedError(genericErrorMessage);
   }
 
-  const unlockedAndCleared = await clearFailedLoginIfUnlocked(db, user.id);
-  if (!unlockedAndCleared) {
+  let effectiveVerifiedHash = user.password_hash;
+
+  if (verification.needsMigration && verification.migratedHash) {
+    const upgraded = await upgradeLegacyPasswordHashIfUnchanged(
+      db,
+      user.id,
+      user.password_hash,
+      verification.migratedHash,
+    );
+    if (!upgraded) {
+      await recordSecurityEvent(db, {
+        eventType: 'LOGIN_REJECTED_STATE_CHANGED',
+        severity: 'medium',
+        userId: user.id,
+        ipAddress,
+        endpoint,
+        details: { phase: 'legacy_hash_upgrade' },
+      });
+      throw new UnauthorizedError(genericErrorMessage);
+    }
+
+    effectiveVerifiedHash = verification.migratedHash;
     await recordSecurityEvent(db, {
-      eventType: 'LOGIN_REJECTED_CONCURRENT_LOCK',
+      eventType: 'PASSWORD_HASH_MIGRATED',
       severity: 'medium',
       userId: user.id,
       ipAddress,
       endpoint,
-      details: { locked: true },
+      details: { targetVersion: 'active' },
     });
-    throw new UnauthorizedError(genericErrorMessage);
+  } else {
+    const unlockedAndCleared = await clearFailedLoginIfUnlocked(
+      db,
+      user.id,
+      user.password_hash,
+    );
+    if (!unlockedAndCleared) {
+      await recordSecurityEvent(db, {
+        eventType: 'LOGIN_REJECTED_STATE_CHANGED',
+        severity: 'medium',
+        userId: user.id,
+        ipAddress,
+        endpoint,
+        details: { phase: 'clear_lockout_cas' },
+      });
+      throw new UnauthorizedError(genericErrorMessage);
+    }
   }
 
   return {
@@ -309,5 +377,6 @@ export async function authenticateCredentialsWithLockout(
     email: user.email,
     role: user.role,
     isPublisher: user.is_publisher === 1,
+    verifiedPasswordHash: effectiveVerifiedHash,
   };
 }
