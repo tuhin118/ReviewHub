@@ -1,11 +1,11 @@
-import { DatabaseInternalError } from './db/client';
-import { AppError } from './lib/errors';
-import { createRequestId, jsonError } from './lib/response';
-import { ApiRouter } from './lib/router';
-import { registerAdminRoutes } from './routes/admin.routes';
-import { registerAuthRoutes } from './routes/auth.routes';
-import { registerHealthRoutes } from './routes/health';
-import type { Env } from './types/env';
+import { DatabaseInternalError } from './db/client.ts';
+import { AppError } from './lib/errors.ts';
+import { createRequestId, jsonError } from './lib/response.ts';
+import { ApiRouter } from './lib/router.ts';
+import { registerAdminRoutes } from './routes/admin.routes.ts';
+import { registerAuthRoutes } from './routes/auth.routes.ts';
+import { registerHealthRoutes } from './routes/health.ts';
+import type { Env } from './types/env.ts';
 
 const ALLOWED_ERROR_NAMES = new Set([
   'AppError',
@@ -26,6 +26,8 @@ const ALLOWED_STATIC_SEGMENTS = new Set([
   'login',
   'register',
   'verify-email',
+  'forgot-password',
+  'reset-password',
   'logout',
   'admin',
   'users',
@@ -36,6 +38,11 @@ const ALLOWED_STATIC_SEGMENTS = new Set([
   'ratings',
   'foundation-status',
   'bootstrap',
+  'security',
+  'pepper-canary',
+  'seed',
+  'maintenance',
+  'cleanup',
 ]);
 
 function sanitizePathnameForLog(rawPathname: string): string {
