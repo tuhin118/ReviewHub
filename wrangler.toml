@@ -5,19 +5,29 @@ pages_build_output_dir = "dist"
 [vars]
 ENVIRONMENT = "production"
 APP_NAME = "ReviewHub"
+APP_ORIGIN = "https://reviewhub-8lg.pages.dev"
+EMAIL_FROM_NAME = "ReviewHub"
+PASSWORD_PEPPER_ACTIVE_VERSION = "p1"
+RATE_LIMIT_KEY_VERSION = "k1"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "reviewhub-db"
 database_id = "a36d7ac5-80bb-4289-b6e6-fcda87d489c7"
 
-# Configure Runtime Secrets in Cloudflare Pages Dashboard:
-# Settings -> Environment variables -> Add variable -> Encrypt
-# Phase 1-2 Active / Auth Secrets:
+# Configure Runtime Secrets and verified sender vars in Cloudflare Pages Dashboard:
+# Settings -> Environment variables -> Add variable -> Encrypt (for secrets)
+# Active Auth & Password Recovery Secrets:
 # - TURNSTILE_SECRET_KEY
-# - PASSWORD_PEPPER
-# - ADMIN_BOOTSTRAP_SECRET (temporary for initial bootstrap; delete after completion)
-# Planned Later-Phase Secrets (do not add values in source or wrangler.toml):
+# - PASSWORD_PEPPER (v1 secret; retain for all p1 accounts)
+# - PASSWORD_PEPPER_V2 (future rotation only)
+# - RATE_LIMIT_HMAC_SECRET (min 24 chars, separate from PASSWORD_PEPPER)
+# - RATE_LIMIT_HMAC_SECRET_PREVIOUS (only during 60m rotation window)
+# - RATE_LIMIT_ROTATION_ACTIVE ("true" during rotation window)
+# - AUTH_HMAC_ROTATION_DRAIN ("true" only during 60s secret cutover drain)
 # - BREVO_API_KEY
+# - EMAIL_FROM (verified Brevo sender address)
+# - ADMIN_BOOTSTRAP_SECRET (temporary for initial bootstrap; delete after completion)
+# Planned Later-Phase Secrets:
 # - NEXORA_AI_API_KEY
 # - XELVOR_AI_API_KEY
