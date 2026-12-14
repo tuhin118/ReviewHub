@@ -1,4 +1,4 @@
-import { ValidationError } from './errors';
+import { ValidationError } from './errors.ts';
 
 const MAX_JSON_BYTES = 64 * 1024;
 
@@ -114,20 +114,20 @@ function parseIpv4Octets(host: string): [number, number, number, number] | null 
 
 function isPrivateOrReservedIpv4Octets(octets: readonly [number, number, number, number]): boolean {
   const [a, b, c] = octets;
-  if (a === 0) return true; // 0.0.0.0/8 ("this" network)
-  if (a === 10) return true; // 10.0.0.0/8 (private)
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (shared CGNAT)
-  if (a === 127) return true; // 127.0.0.0/8 (loopback)
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & cloud metadata)
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (private)
-  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 (IETF protocol assignments)
-  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 (TEST-NET-1)
-  if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24 (deprecated 6to4 relay)
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (private)
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
-  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 (TEST-NET-2)
-  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 (TEST-NET-3)
-  if (a >= 224) return true; // 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved/broadcast)
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && c === 0) return true;
+  if (a === 192 && b === 0 && c === 2) return true;
+  if (a === 192 && b === 88 && c === 99) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true;
   return false;
 }
 
@@ -180,15 +180,12 @@ function parseIpv6Hextets(host: string): number[] | null {
 function isPrivateOrReservedIpv6(host: string): boolean {
   if (!host.includes(':')) return false;
   const h = parseIpv6Hextets(host);
-  if (!h) return true; // Fail closed on malformed IPv6 hostnames
+  if (!h) return true;
 
-  // ::/128 (unspecified) and ::1/128 (loopback)
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
-    // Includes ::/96 deprecated IPv4-compatible addresses as well
     return true;
   }
 
-  // ::ffff:0:0/96 (IPv4-mapped IPv6, covering canonical hex and dotted forms)
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
     const mappedOctets: [number, number, number, number] = [
       (h[6] >> 8) & 0xff,
@@ -199,41 +196,26 @@ function isPrivateOrReservedIpv6(host: string): boolean {
     return isPrivateOrReservedIpv4Octets(mappedOctets);
   }
 
-  // 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64)
   if (h[0] === 0x0064 && h[1] === 0xff9b) {
     if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) return true;
     if (h[2] === 0x0001) return true;
   }
 
-  // 100::/64 (Discard-Only)
   if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
 
-  // 2001::/32 (Teredo), 2001:2::/48 (Benchmarking), 2001:db8::/32 (Documentation)
   if (h[0] === 0x2001) {
     if (h[1] === 0x0000 || h[1] === 0x0db8) return true;
     if (h[1] === 0x0002 && h[2] === 0) return true;
   }
 
-  // 2002::/16 (6to4)
   if (h[0] === 0x2002) return true;
-
-  // fc00::/7 (Unique Local Addresses: fc00..fdff)
   if ((h[0] & 0xfe00) === 0xfc00) return true;
-
-  // fe80::/10 (Link-Local) and fec0::/10 (Deprecated Site-Local)
   if ((h[0] & 0xffc0) === 0xfe80 || (h[0] & 0xffc0) === 0xfec0) return true;
-
-  // ff00::/8 (Multicast)
   if ((h[0] & 0xff00) === 0xff00) return true;
 
   return false;
 }
 
-/**
- * Validates that a URL is HTTPS and does not statically target localhost or reserved/private IPv4/IPv6 ranges.
- * Security Note: Static URL validation alone does NOT prevent DNS rebinding or TOCTOU SSRF attacks;
- * backend code must not perform unrestricted outbound fetch() calls to untrusted user-supplied URLs.
- */
 export function isSafeHttpsUrl(value: string): boolean {
   try {
     const parsed = new URL(value);
