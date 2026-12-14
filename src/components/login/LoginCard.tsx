@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { apiRequest } from '../../lib/apiClient';
 import {
   classifyAuthError,
   mapBackendUserRole,
   resolvePostLoginRedirect,
+  validateForgotPasswordSubmission,
   validateLoginSubmission,
   validateRegisterSubmission,
 } from '../../lib/authLogic';
+import type { AuthForgotPasswordData } from '../../types/api';
 import { TurnstileWidget } from '../auth/TurnstileWidget';
 import {
   ChevronRightIcon,
@@ -147,6 +150,7 @@ export function LoginCard({
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [forgotSent, setForgotSent] = useState(false);
   const [message, setMessage] = useState<{
     kind: 'error' | 'info' | 'warn';
     text: string;
@@ -171,6 +175,7 @@ export function LoginCard({
 
   useEffect(() => {
     setMessage(null);
+    setForgotSent(false);
     setPassword('');
     setConfirm('');
     setTurnstileToken('');
@@ -198,10 +203,51 @@ export function LoginCard({
     setMessage(null);
 
     if (tab === 'forgot') {
-      setMessage({
-        kind: 'warn',
-        text: 'Password reset is currently Pending: backend recovery API and email delivery are not active yet.',
+      const check = validateForgotPasswordSubmission({
+        email,
+        turnstileSiteKey: TURNSTILE_SITE_KEY,
+        turnstileToken,
       });
+
+      if (!check.ok) {
+        setMessage({ kind: 'error', text: check.message });
+        return;
+      }
+
+      submittingRef.current = true;
+      setIsSubmitting(true);
+
+      try {
+        const res = await apiRequest<AuthForgotPasswordData>('/auth/forgot-password', {
+          method: 'POST',
+          body: JSON.stringify(check.payload),
+        });
+        if (!isMountedRef.current) return;
+
+        setForgotSent(true);
+        setTurnstileToken('');
+        setTurnstileResetSignal((prev) => prev + 1);
+        setMessage({
+          kind: 'info',
+          text:
+            res.data.notice ||
+            'If an account matches this email, password recovery instructions have been dispatched.',
+        });
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        const classified = classifyAuthError(err);
+        setMessage({
+          kind: classified.status === 503 ? 'warn' : 'error',
+          text: classified.message,
+        });
+        setTurnstileToken('');
+        setTurnstileResetSignal((prev) => prev + 1);
+      } finally {
+        submittingRef.current = false;
+        if (isMountedRef.current) {
+          setIsSubmitting(false);
+        }
+      }
       return;
     }
 
@@ -324,17 +370,19 @@ export function LoginCard({
       ? 'Login to continue your journey'
       : tab === 'register'
         ? 'Join ReviewHub and start reviewing'
-        : 'Password recovery backend is pending setup';
+        : 'Enter your email to receive a 30-minute recovery link';
 
   const buttonLabel = isSubmitting
     ? tab === 'login'
       ? 'Logging in...'
-      : 'Creating...'
+      : tab === 'register'
+        ? 'Creating...'
+        : 'Sending Link...'
     : tab === 'login'
       ? 'Login'
       : tab === 'register'
         ? 'Register'
-        : 'Recovery Pending';
+        : 'Send Recovery Link';
 
   return (
     <section className="rh-card-wrap" aria-label="Account">
@@ -365,13 +413,6 @@ export function LoginCard({
             {sessionNotice && (
               <p role="status" className="rh-msg rh-msg-warn">
                 {sessionNotice}
-              </p>
-            )}
-
-            {tab === 'forgot' && (
-              <p role="note" className="rh-msg rh-msg-warn">
-                Pending Feature: Password reset backend API and email recovery delivery are not
-                active yet.
               </p>
             )}
 
@@ -459,17 +500,15 @@ export function LoginCard({
               </label>
             )}
 
-            {tab !== 'forgot' && (
-              <div className="rh-turnstile">
-                <TurnstileWidget
-                  siteKey={TURNSTILE_SITE_KEY}
-                  resetSignal={turnstileResetSignal}
-                  onTokenChange={setTurnstileToken}
-                />
-              </div>
-            )}
+            <div className="rh-turnstile">
+              <TurnstileWidget
+                siteKey={TURNSTILE_SITE_KEY}
+                resetSignal={turnstileResetSignal}
+                onTokenChange={setTurnstileToken}
+              />
+            </div>
 
-            <PrimaryButton icon={<LogInIcon />} disabled={isSubmitting || tab === 'forgot'}>
+            <PrimaryButton icon={<LogInIcon />} disabled={isSubmitting}>
               {buttonLabel}
             </PrimaryButton>
 
@@ -477,6 +516,16 @@ export function LoginCard({
               <p role="status" className={`rh-msg rh-msg-${message.kind}`}>
                 {message.text}
               </p>
+            )}
+
+            {tab === 'forgot' && (
+              <div className="rh-row" style={{ justifyContent: 'center' }}>
+                <Link to="/reset-password" className="rh-inline-link">
+                  {forgotSent
+                    ? 'Open Reset Password Page (Enter Token Manually)'
+                    : 'Already have a Recovery Token? Reset Password'}
+                </Link>
+              </div>
             )}
           </form>
 
