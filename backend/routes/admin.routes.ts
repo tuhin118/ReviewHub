@@ -1,35 +1,54 @@
-import { createDbClient } from '../db/client';
-import { getPhase1FoundationCounts } from '../db/queries/admin.queries';
+import { createDbClient } from '../db/client.ts';
+import {
+  getPhase1FoundationCounts,
+  listAdminRolesForUserIds,
+} from '../db/queries/admin.queries.ts';
 import {
   claimBootstrapSlot,
   createBootstrappedSuperAdminAtomically,
+  findUserForLogin,
   releaseBootstrapSlot,
-} from '../db/queries/auth.queries';
-import { recordAuditLog, recordSecurityEvent } from '../db/queries/security.queries';
-import { handleListAdminApps } from '../lib/adminApps';
-import { handleListAdminPublishers } from '../lib/adminPublishers';
-import { handleListAdminRatings } from '../lib/adminRatings';
-import { handleListAdminReviews } from '../lib/adminReviews';
-import { handleListAdminUsers } from '../lib/adminUsers';
-import { handleListAdminWebsites } from '../lib/adminWebsites';
-import { constantTimeStringDigestEqual, hashPassword } from '../lib/crypto';
+} from '../db/queries/auth.queries.ts';
+import { cleanupExpiredRateLimitsBounded } from '../db/queries/rateLimit.queries.ts';
 import {
+  cleanupExpiredSecurityEventsBounded,
+  recordAuditLog,
+  recordSecurityEvent,
+} from '../db/queries/security.queries.ts';
+import { handleListAdminApps } from '../lib/adminApps.ts';
+import { handleListAdminPublishers } from '../lib/adminPublishers.ts';
+import { handleListAdminRatings } from '../lib/adminRatings.ts';
+import { handleListAdminReviews } from '../lib/adminReviews.ts';
+import { handleListAdminUsers } from '../lib/adminUsers.ts';
+import { handleListAdminWebsites } from '../lib/adminWebsites.ts';
+import {
+  constantTimeStringDigestEqual,
+  hashPasswordVersioned,
+  verifyPassword,
+} from '../lib/crypto.ts';
+import {
+  ConflictError,
   ForbiddenError,
   ServiceUnavailableError,
   ValidationError,
-} from '../lib/errors';
-import { jsonSuccess } from '../lib/response';
-import type { ApiRouter } from '../lib/router';
+} from '../lib/errors.ts';
+import {
+  getPepperSecretForVersion,
+  resolveActivePepperForWrite,
+  seedInitialPepperCanaryOnce,
+} from '../lib/pepper.ts';
+import { jsonSuccess } from '../lib/response.ts';
+import type { ApiRouter } from '../lib/router.ts';
 import {
   normalizeEmail,
   parseJsonBody,
   validatePasswordInput,
-} from '../lib/validation';
+} from '../lib/validation.ts';
 import {
   assertSameOriginMutation,
   getClientIp,
   requireAdminPermission,
-} from '../middleware/auth';
+} from '../middleware/auth.ts';
 
 const ADMIN_MODULES_READINESS = [
   { id: 1, key: 'dashboard', permission: 'module.dashboard', status: 'foundation_ready' },
@@ -48,7 +67,7 @@ const ADMIN_MODULES_READINESS = [
   { id: 14, key: 'support_center', permission: 'module.support', status: 'schema_ready' },
   { id: 15, key: 'content_categories', permission: 'module.content', status: 'schema_ready' },
   { id: 16, key: 'notification_center', permission: 'module.notifications', status: 'schema_ready' },
-  { id: 17, key: 'system_maintenance', permission: 'module.maintenance', status: 'schema_ready' },
+  { id: 17, key: 'system_maintenance', permission: 'module.maintenance', status: 'foundation_ready' },
   { id: 18, key: 'backup_recovery', permission: 'module.backups', status: 'schema_ready' },
   { id: 19, key: 'role_permission_management', permission: 'module.rbac', status: 'foundation_ready' },
   { id: 20, key: 'global_search', permission: 'module.search', status: 'schema_ready' },
@@ -61,6 +80,10 @@ interface BootstrapPayload {
   email?: unknown;
   password?: unknown;
   bootstrapSecret?: unknown;
+}
+
+interface SeedCanaryPayload {
+  password?: unknown;
 }
 
 export function registerAdminRoutes(router: ApiRouter): void {
@@ -139,6 +162,104 @@ export function registerAdminRoutes(router: ApiRouter): void {
     return jsonSuccess(result, ctx.requestId);
   });
 
+  router.post('/api/v1/admin/security/pepper-canary/seed', async (ctx) => {
+    assertSameOriginMutation(ctx.request, ctx.url);
+    const db = createDbClient(ctx.env.DB);
+    const ip = getClientIp(ctx.request);
+    const admin = await requireAdminPermission(ctx, db, 'module.security');
+
+    const roles = await listAdminRolesForUserIds(db, [admin.id]);
+    const isSuperAdmin = roles.some(
+      (r) => r.role_id === 'role_super_admin' || r.slug === 'super_admin',
+    );
+    if (!isSuperAdmin) {
+      throw new ForbiddenError('Only Super Admin can initialize the pepper canary');
+    }
+
+    const body = await parseJsonBody<SeedCanaryPayload>(ctx.request);
+    const stepUpPassword = validatePasswordInput(body.password);
+
+    const pepperP1 = getPepperSecretForVersion(ctx.env, 'p1');
+    if (!pepperP1) {
+      throw new ServiceUnavailableError('PASSWORD_PEPPER must be configured before seeding canary');
+    }
+
+    const adminUser = await findUserForLogin(db, admin.email);
+    if (!adminUser || adminUser.account_status !== 'active') {
+      throw new ForbiddenError('Admin step-up verification failed');
+    }
+
+    // Verify Super Admin password strictly using current PASSWORD_PEPPER (no unpeppered fallback)
+    const verified = await verifyPassword(stepUpPassword, adminUser.password_hash, pepperP1);
+    if (!verified) {
+      await recordSecurityEvent(db, {
+        eventType: 'PEPPER_CONFIG_FAILURE',
+        severity: 'critical',
+        userId: admin.id,
+        ipAddress: ip,
+        endpoint: ctx.url.pathname,
+        details: { reason: 'canary_seed_step_up_failed' },
+      });
+      throw new ForbiddenError('Step-up verification failed with current PASSWORD_PEPPER');
+    }
+
+    const seedResult = await seedInitialPepperCanaryOnce(db, admin.id, pepperP1);
+    if (!seedResult.seeded) {
+      throw new ConflictError('Pepper canary has already been initialized');
+    }
+
+    await recordAuditLog(db, {
+      actorUserId: admin.id,
+      action: 'PEPPER_CANARY_SEEDED',
+      targetType: 'system_settings',
+      targetId: 'auth_pepper_canary_v1',
+      ipAddress: ip,
+      metadata: { version: 'p1' },
+    });
+
+    await recordSecurityEvent(db, {
+      eventType: 'PEPPER_CANARY_SEEDED',
+      severity: 'high',
+      userId: admin.id,
+      ipAddress: ip,
+      endpoint: ctx.url.pathname,
+      details: { version: 'p1' },
+    });
+
+    return jsonSuccess({ seeded: true, version: 'p1' }, ctx.requestId, 201);
+  });
+
+  router.post('/api/v1/admin/maintenance/cleanup', async (ctx) => {
+    assertSameOriginMutation(ctx.request, ctx.url);
+    const db = createDbClient(ctx.env.DB);
+    const ip = getClientIp(ctx.request);
+    const admin = await requireAdminPermission(ctx, db, 'module.maintenance');
+
+    const rateLimitsDeleted = await cleanupExpiredRateLimitsBounded(db);
+    const securityEventsResult = await cleanupExpiredSecurityEventsBounded(db);
+
+    await recordAuditLog(db, {
+      actorUserId: admin.id,
+      action: 'MAINTENANCE_CLEANUP_EXECUTED',
+      targetType: 'system_maintenance',
+      ipAddress: ip,
+      metadata: {
+        rateLimitsDeleted,
+        securityEventsDeleted: securityEventsResult.deletedCount,
+        backlogDetected: securityEventsResult.backlogDetected,
+      },
+    });
+
+    return jsonSuccess(
+      {
+        rateLimitsDeleted,
+        securityEventsDeleted: securityEventsResult.deletedCount,
+        backlogDetected: securityEventsResult.backlogDetected,
+      },
+      ctx.requestId,
+    );
+  });
+
   router.post('/api/v1/admin/bootstrap', async (ctx) => {
     assertSameOriginMutation(ctx.request, ctx.url);
 
@@ -172,13 +293,27 @@ export function registerAdminRoutes(router: ApiRouter): void {
       throw new ForbiddenError('Invalid bootstrap credentials');
     }
 
-    if (typeof body.name !== 'string' || body.name.trim().length < 2 || body.name.trim().length > 80) {
+    if (
+      typeof body.name !== 'string' ||
+      body.name.trim().length < 2 ||
+      body.name.trim().length > 80
+    ) {
       throw new ValidationError('Valid admin name is required');
     }
 
     const name = body.name.trim();
     const email = normalizeEmail(body.email);
     const password = validatePasswordInput(body.password);
+
+    const activePepper = await resolveActivePepperForWrite(db, ctx.env, {
+      ipAddress: ip,
+      endpoint: ctx.url.pathname,
+    });
+    const passwordHash = await hashPasswordVersioned(
+      password,
+      activePepper.secret,
+      activePepper.version,
+    );
 
     // Atomically claim the single-use bootstrap slot before creating the admin
     const claimed = await claimBootstrapSlot(db);
@@ -188,7 +323,6 @@ export function registerAdminRoutes(router: ApiRouter): void {
 
     const adminId = crypto.randomUUID();
     const username = `admin_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
-    const passwordHash = await hashPassword(password, ctx.env.PASSWORD_PEPPER);
 
     try {
       await createBootstrappedSuperAdminAtomically(db, {
@@ -209,7 +343,7 @@ export function registerAdminRoutes(router: ApiRouter): void {
       targetType: 'system_bootstrap',
       targetId: adminId,
       ipAddress: ip,
-      metadata: { role: 'role_super_admin' },
+      metadata: { role: 'role_super_admin', pepperVersion: activePepper.version },
     });
 
     await recordSecurityEvent(db, {
