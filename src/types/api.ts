@@ -46,6 +46,27 @@ export interface AuthRegisterData {
   notice: string;
 }
 
+export interface AuthForgotPasswordRequest {
+  email: string;
+  turnstileToken: string;
+}
+
+export interface AuthForgotPasswordData {
+  requested: boolean;
+  notice: string;
+}
+
+export interface AuthResetPasswordRequest {
+  token: string;
+  password: string;
+  turnstileToken: string;
+}
+
+export interface AuthResetPasswordData {
+  reset: boolean;
+  requiresLogin: boolean;
+}
+
 export interface AuthLogoutData {
   loggedOut: boolean;
 }
