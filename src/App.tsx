@@ -8,6 +8,7 @@ import HomePage from './pages/HomePage';
 
 const FoundationRoutePage = lazy(() => import('./pages/FoundationRoutePage'));
 const AuthFoundationPage = lazy(() => import('./pages/AuthFoundationPage'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'));
 const ProtectedRouteShell = lazy(() => import('./pages/ProtectedRouteShell'));
 const AdminBootstrapPage = lazy(() => import('./pages/AdminBootstrapPage'));
 const NexoraAssistantPage = lazy(() => import('./pages/NexoraAssistantPage'));
@@ -52,6 +53,7 @@ export default function App() {
               <Route path="/login" element={<AuthFoundationPage mode="login" />} />
               <Route path="/register" element={<AuthFoundationPage mode="register" />} />
               <Route path="/forgot-password" element={<AuthFoundationPage mode="forgot-password" />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
 
               {/* Temporary One-Time Super Admin Bootstrap Route */}
               <Route path="/admin/bootstrap" element={<AdminBootstrapPage />} />
