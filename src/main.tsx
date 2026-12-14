@@ -7,7 +7,11 @@ import './styles/homepage.css';
 import './styles/foundation.css';
 import './styles/scifi-environments.css';
 import './styles/admin-foundation.css';
+import { captureAndScrubResetTokenFromUrl } from './lib/resetTokenStore';
 import App from './App';
+
+// Capture #token= into memory and scrub URL before React mounts or Turnstile loads
+captureAndScrubResetTokenFromUrl();
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
