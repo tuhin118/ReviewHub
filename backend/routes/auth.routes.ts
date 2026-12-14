@@ -1,30 +1,40 @@
-import { createDbClient } from '../db/client';
+import { createDbClient } from '../db/client.ts';
 import {
   completeEmailVerificationAtomically,
   findEmailVerificationByHash,
   insertSession,
   registerUserAtomically,
   revokeSessionById,
-} from '../db/queries/auth.queries';
-import { isAllowedEmailDomain, recordSecurityEvent } from '../db/queries/security.queries';
-import { generateSecureToken, hashPassword, sha256Hex } from '../lib/crypto';
-import { ConflictError, ValidationError } from '../lib/errors';
-import { createSecurityHeaders, jsonSuccess } from '../lib/response';
-import type { ApiRouter } from '../lib/router';
+} from '../db/queries/auth.queries.ts';
+import { isAllowedEmailDomain, recordSecurityEvent } from '../db/queries/security.queries.ts';
+import {
+  generateSecureToken,
+  hashPasswordVersioned,
+  sha256Hex,
+} from '../lib/crypto.ts';
+import { ConflictError, UnauthorizedError, ValidationError } from '../lib/errors.ts';
+import {
+  processForgotPassword,
+  processResetPassword,
+  runOpportunisticMaintenanceCleanup,
+} from '../lib/passwordRecovery.ts';
+import { resolveActivePepperForWrite } from '../lib/pepper.ts';
+import { createSecurityHeaders, jsonSuccess } from '../lib/response.ts';
+import type { ApiRouter } from '../lib/router.ts';
 import {
   normalizeEmail,
   parseJsonBody,
   validatePasswordInput,
-} from '../lib/validation';
+} from '../lib/validation.ts';
 import {
   assertSameOriginMutation,
   authenticateCredentialsWithLockout,
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
-  getClientIp,
+  requireTrustedClientIp,
   resolveOptionalUser,
   verifyTurnstileIfConfigured,
-} from '../middleware/auth';
+} from '../middleware/auth.ts';
 
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -73,10 +83,22 @@ export function registerAuthRoutes(router: ApiRouter): void {
   router.post('/api/v1/auth/login', async (ctx) => {
     assertSameOriginMutation(ctx.request, ctx.url);
     const db = createDbClient(ctx.env.DB);
-    const ip = getClientIp(ctx.request);
+    const ip = requireTrustedClientIp(ctx.request, ctx.env);
     const body = await parseJsonBody<LoginPayload>(ctx.request);
 
-    await verifyTurnstileIfConfigured(ctx.env, body.turnstileToken, ip);
+    try {
+      await verifyTurnstileIfConfigured(ctx.env, body.turnstileToken, ip);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        await recordSecurityEvent(db, {
+          eventType: 'TURNSTILE_VERIFICATION_FAILED',
+          severity: 'low',
+          ipAddress: ip,
+          endpoint: ctx.url.pathname,
+        });
+      }
+      throw err;
+    }
 
     const email = normalizeEmail(body.email);
     const password = validatePasswordInput(body.password);
@@ -94,14 +116,27 @@ export function registerAuthRoutes(router: ApiRouter): void {
     const tokenHash = await sha256Hex(rawToken);
     const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
 
-    await insertSession(db, {
+    const sessionInserted = await insertSession(db, {
       id: crypto.randomUUID(),
       userId: user.id,
+      verifiedPasswordHash: user.verifiedPasswordHash,
       tokenHash,
-      ipAddress: ip,
+      ipAddress: ip === 'unknown' ? null : ip,
       userAgentSummary: (ctx.request.headers.get('User-Agent') ?? '').slice(0, 120) || null,
       expiresAt,
     });
+
+    if (!sessionInserted) {
+      await recordSecurityEvent(db, {
+        eventType: 'LOGIN_REJECTED_STATE_CHANGED',
+        severity: 'medium',
+        userId: user.id,
+        ipAddress: ip,
+        endpoint: ctx.url.pathname,
+        details: { phase: 'conditional_session_insert' },
+      });
+      throw new UnauthorizedError('Invalid email or password.');
+    }
 
     await recordSecurityEvent(db, {
       eventType: 'LOGIN_SUCCEEDED',
@@ -110,6 +145,8 @@ export function registerAuthRoutes(router: ApiRouter): void {
       ipAddress: ip,
       endpoint: ctx.url.pathname,
     });
+
+    await runOpportunisticMaintenanceCleanup(db);
 
     const headers = createSecurityHeaders(ctx.requestId);
     headers.append(
@@ -139,12 +176,28 @@ export function registerAuthRoutes(router: ApiRouter): void {
   router.post('/api/v1/auth/register', async (ctx) => {
     assertSameOriginMutation(ctx.request, ctx.url);
     const db = createDbClient(ctx.env.DB);
-    const ip = getClientIp(ctx.request);
+    const ip = requireTrustedClientIp(ctx.request, ctx.env);
     const body = await parseJsonBody<RegisterPayload>(ctx.request);
 
-    await verifyTurnstileIfConfigured(ctx.env, body.turnstileToken, ip);
+    try {
+      await verifyTurnstileIfConfigured(ctx.env, body.turnstileToken, ip);
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        await recordSecurityEvent(db, {
+          eventType: 'TURNSTILE_VERIFICATION_FAILED',
+          severity: 'low',
+          ipAddress: ip,
+          endpoint: ctx.url.pathname,
+        });
+      }
+      throw err;
+    }
 
-    if (typeof body.name !== 'string' || body.name.trim().length < 2 || body.name.trim().length > 80) {
+    if (
+      typeof body.name !== 'string' ||
+      body.name.trim().length < 2 ||
+      body.name.trim().length > 80
+    ) {
       throw new ValidationError('Name must be between 2 and 80 characters');
     }
 
@@ -156,9 +209,19 @@ export function registerAuthRoutes(router: ApiRouter): void {
       throw new ValidationError('Registration with this email domain is not permitted');
     }
 
-    const passwordHash = await hashPassword(password, ctx.env.PASSWORD_PEPPER);
+    const activePepper = await resolveActivePepperForWrite(db, ctx.env, {
+      ipAddress: ip,
+      endpoint: ctx.url.pathname,
+    });
+    const passwordHash = await hashPasswordVersioned(
+      password,
+      activePepper.secret,
+      activePepper.version,
+    );
+
     const userId = crypto.randomUUID();
-    const baseHandle = email.split('@')[0].replace(/[^a-z0-9_]/gi, '').slice(0, 14) || 'user';
+    const baseHandle =
+      email.split('@')[0].replace(/[^a-z0-9_]/gi, '').slice(0, 14) || 'user';
     const username = `${baseHandle}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
 
     const rawVerifyToken = generateSecureToken(24);
@@ -197,7 +260,10 @@ export function registerAuthRoutes(router: ApiRouter): void {
       userId,
       ipAddress: ip,
       endpoint: ctx.url.pathname,
+      details: { pepperVersion: activePepper.version },
     });
+
+    await runOpportunisticMaintenanceCleanup(db);
 
     return jsonSuccess(
       {
@@ -212,10 +278,22 @@ export function registerAuthRoutes(router: ApiRouter): void {
     );
   });
 
+  router.post('/api/v1/auth/forgot-password', async (ctx) => {
+    const db = createDbClient(ctx.env.DB);
+    const result = await processForgotPassword(ctx, db);
+    return jsonSuccess(result, ctx.requestId);
+  });
+
+  router.post('/api/v1/auth/reset-password', async (ctx) => {
+    const db = createDbClient(ctx.env.DB);
+    const result = await processResetPassword(ctx, db);
+    return jsonSuccess(result, ctx.requestId);
+  });
+
   router.post('/api/v1/auth/verify-email', async (ctx) => {
     assertSameOriginMutation(ctx.request, ctx.url);
     const db = createDbClient(ctx.env.DB);
-    const ip = getClientIp(ctx.request);
+    const ip = requireTrustedClientIp(ctx.request, ctx.env);
     const body = await parseJsonBody<VerifyEmailPayload>(ctx.request);
 
     if (typeof body.token !== 'string' || body.token.trim().length < 16) {
@@ -239,7 +317,11 @@ export function registerAuthRoutes(router: ApiRouter): void {
       throw new ValidationError('Invalid or expired verification token');
     }
 
-    const verified = await completeEmailVerificationAtomically(db, record.id, record.user_id);
+    const verified = await completeEmailVerificationAtomically(
+      db,
+      record.id,
+      record.user_id,
+    );
     if (!verified) {
       throw new ValidationError('Invalid or expired verification token');
     }
@@ -252,12 +334,7 @@ export function registerAuthRoutes(router: ApiRouter): void {
       endpoint: ctx.url.pathname,
     });
 
-    return jsonSuccess(
-      {
-        verified: true,
-      },
-      ctx.requestId,
-    );
+    return jsonSuccess({ verified: true }, ctx.requestId);
   });
 
   router.post('/api/v1/auth/logout', async (ctx) => {
