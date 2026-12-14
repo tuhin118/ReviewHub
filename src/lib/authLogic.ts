@@ -1,13 +1,17 @@
 import type {
+  AuthForgotPasswordData,
+  AuthForgotPasswordRequest,
   AuthLoginData,
   AuthLoginRequest,
   AuthLogoutData,
   AuthRegisterData,
   AuthRegisterRequest,
+  AuthResetPasswordData,
+  AuthResetPasswordRequest,
   AuthSessionData,
   AuthUser,
   UserRole,
-} from '../types/api';
+} from '../types/api.ts';
 
 export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'error';
 
@@ -38,7 +42,12 @@ const ROLE_LEVEL: Record<UserRole, number> = {
   admin: 3,
 };
 
-const AUTH_ROUTES = new Set(['/login', '/register', '/forgot-password']);
+const AUTH_ROUTES = new Set([
+  '/login',
+  '/register',
+  '/forgot-password',
+  '/reset-password',
+]);
 
 export function mapBackendUserRole(user: Pick<AuthUser, 'role' | 'isPublisher'>): UserRole {
   if (user.role === 'admin') return 'admin';
@@ -192,6 +201,90 @@ export function validateRegisterSubmission(input: {
     payload: {
       name,
       email,
+      password: input.password,
+      turnstileToken,
+    },
+  };
+}
+
+export function validateForgotPasswordSubmission(input: {
+  email: string;
+  turnstileSiteKey: string;
+  turnstileToken: string;
+}): { ok: true; payload: AuthForgotPasswordRequest } | { ok: false; message: string } {
+  const email = input.email.trim().toLowerCase();
+  if (email.length < 5 || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { ok: false, message: 'Please enter a valid email address.' };
+  }
+
+  if (!isTurnstileConfigured(input.turnstileSiteKey)) {
+    return {
+      ok: false,
+      message:
+        'Security verification (Cloudflare Turnstile) is not configured. Please set VITE_TURNSTILE_SITE_KEY.',
+    };
+  }
+
+  const turnstileToken = input.turnstileToken.trim();
+  if (!turnstileToken) {
+    return {
+      ok: false,
+      message: 'Please complete the security CAPTCHA check before requesting recovery.',
+    };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      email,
+      turnstileToken,
+    },
+  };
+}
+
+export function validateResetPasswordSubmission(input: {
+  token: string;
+  password: string;
+  confirmPassword: string;
+  turnstileSiteKey: string;
+  turnstileToken: string;
+}): { ok: true; payload: AuthResetPasswordRequest } | { ok: false; message: string } {
+  const token = input.token.trim();
+  if (token.length < 32 || token.length > 256 || !/^[A-Za-z0-9_-]+$/.test(token)) {
+    return {
+      ok: false,
+      message: 'Please provide a valid recovery token from your password reset email.',
+    };
+  }
+
+  if (input.password.length < 8 || input.password.length > 128) {
+    return { ok: false, message: 'New password must be between 8 and 128 characters.' };
+  }
+
+  if (input.password !== input.confirmPassword) {
+    return { ok: false, message: 'New Password and Confirm Password do not match.' };
+  }
+
+  if (!isTurnstileConfigured(input.turnstileSiteKey)) {
+    return {
+      ok: false,
+      message:
+        'Security verification (Cloudflare Turnstile) is not configured. Please set VITE_TURNSTILE_SITE_KEY.',
+    };
+  }
+
+  const turnstileToken = input.turnstileToken.trim();
+  if (!turnstileToken) {
+    return {
+      ok: false,
+      message: 'Please complete the security CAPTCHA check before resetting your password.',
+    };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      token,
       password: input.password,
       turnstileToken,
     },
