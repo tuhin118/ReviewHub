@@ -1,10 +1,24 @@
-const CACHE_NAME = 'reviewhub-shell-v1';
+const CACHE_NAME = 'reviewhub-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
   '/offline.html',
   '/icons/icon.svg',
 ];
+
+function isSensitiveBypassPath(pathname) {
+  const lower = pathname.toLowerCase();
+  return (
+    lower === '/reset-password' ||
+    lower.startsWith('/reset-password/') ||
+    lower === '/forgot-password' ||
+    lower.startsWith('/forgot-password/') ||
+    lower === '/login' ||
+    lower.startsWith('/login/') ||
+    lower === '/register' ||
+    lower.startsWith('/register/')
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -33,8 +47,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API responses or private endpoints
-  if (url.pathname.startsWith('/api/')) {
+  // Never cache or intercept API endpoints or sensitive auth/reset routes
+  if (url.pathname.startsWith('/api/') || isSensitiveBypassPath(url.pathname)) {
     return;
   }
 
