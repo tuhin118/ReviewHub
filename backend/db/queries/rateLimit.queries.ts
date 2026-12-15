@@ -1,6 +1,8 @@
 import type { D1Client } from '../client.ts';
 import { recordSecurityEvent } from './security.queries.ts';
 
+export const HMAC_ROTATION_STATE_KEY = 'auth_hmac_rotation_state_v1';
+
 export interface DbRateLimitResultRow {
   request_count: number;
   window_started_at: string;
@@ -13,6 +15,75 @@ export interface DbActiveRateLimitRow {
   request_count: number;
   window_started_at: string;
   blocked_until: string | null;
+}
+
+export interface DbHmacRotationStateRow {
+  value_json: string;
+  is_valid_json: number;
+  is_draining: number;
+}
+
+export async function readHmacRotationStateRow(
+  db: D1Client,
+): Promise<DbHmacRotationStateRow | null> {
+  return db.queryFirst<DbHmacRotationStateRow>(
+    `SELECT value_json,
+            json_valid(value_json) AS is_valid_json,
+            CASE
+              WHEN json_valid(value_json) = 1
+               AND json_extract(value_json, '$.drainUntil') IS NOT NULL
+               AND json_extract(value_json, '$.drainUntil') > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+              THEN 1
+              ELSE 0
+            END AS is_draining
+     FROM system_settings
+     WHERE key = ?
+     LIMIT 1`,
+    [HMAC_ROTATION_STATE_KEY],
+  );
+}
+
+export async function setHmacRotationDrainState(
+  db: D1Client,
+  input: {
+    activeKeyVersion: string;
+    previousKeyVersion: string | null;
+    drainSeconds: number;
+    actorAdminId: string | null;
+  },
+): Promise<void> {
+  const safeSeconds = Math.max(0, Math.min(3600, Math.floor(input.drainSeconds)));
+  const modifier = `+${safeSeconds} seconds`;
+
+  await db.execute(
+    `INSERT INTO system_settings (key, value_json, updated_by_admin_id, updated_at)
+     VALUES (
+       ?,
+       json_object(
+         'activeKeyVersion', ?,
+         'previousKeyVersion', ?,
+         'drainUntil', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?),
+         'updatedAt', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       ),
+       ?,
+       strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     )
+     ON CONFLICT(key) DO UPDATE SET
+       value_json = excluded.value_json,
+       updated_by_admin_id = excluded.updated_by_admin_id,
+       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+    [
+      HMAC_ROTATION_STATE_KEY,
+      input.activeKeyVersion,
+      input.previousKeyVersion,
+      modifier,
+      input.actorAdminId,
+    ],
+  );
+}
+
+export async function clearHmacRotationDrainState(db: D1Client): Promise<void> {
+  await db.execute(`DELETE FROM system_settings WHERE key = ?`, [HMAC_ROTATION_STATE_KEY]);
 }
 
 export async function findActiveEmailWindowMatch(
@@ -32,7 +103,6 @@ export async function findActiveEmailWindowMatch(
        )`,
     [...hashes],
   );
-  // Prefer previous/non-first active row if rotation overlap exists
   return rows[0]?.identifier_hash ?? null;
 }
 
