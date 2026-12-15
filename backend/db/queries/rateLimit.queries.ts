@@ -21,6 +21,7 @@ export interface DbHmacRotationStateRow {
   value_json: string;
   is_valid_json: number;
   is_draining: number;
+  has_cutover_elapsed_60m: number;
 }
 
 export async function readHmacRotationStateRow(
@@ -35,7 +36,14 @@ export async function readHmacRotationStateRow(
                AND json_extract(value_json, '$.drainUntil') > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
               THEN 1
               ELSE 0
-            END AS is_draining
+            END AS is_draining,
+            CASE
+              WHEN json_valid(value_json) = 1
+               AND json_extract(value_json, '$.cutoverAt') IS NOT NULL
+               AND json_extract(value_json, '$.cutoverAt') <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 minutes')
+              THEN 1
+              ELSE 0
+            END AS has_cutover_elapsed_60m
      FROM system_settings
      WHERE key = ?
      LIMIT 1`,
@@ -43,26 +51,32 @@ export async function readHmacRotationStateRow(
   );
 }
 
-export async function setHmacRotationDrainState(
+export async function setHmacRotationState(
   db: D1Client,
   input: {
+    phase: 'draining' | 'cutover_active' | 'steady';
+    bridgeVersion: string;
     activeKeyVersion: string;
     previousKeyVersion: string | null;
     drainSeconds: number;
+    setCutoverNow: boolean;
     actorAdminId: string | null;
   },
 ): Promise<void> {
   const safeSeconds = Math.max(0, Math.min(3600, Math.floor(input.drainSeconds)));
-  const modifier = `+${safeSeconds} seconds`;
+  const drainModifier = `+${safeSeconds} seconds`;
 
   await db.execute(
     `INSERT INTO system_settings (key, value_json, updated_by_admin_id, updated_at)
      VALUES (
        ?,
        json_object(
+         'phase', ?,
+         'bridgeVersion', ?,
          'activeKeyVersion', ?,
          'previousKeyVersion', ?,
          'drainUntil', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?),
+         'cutoverAt', CASE WHEN ? = 1 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE NULL END,
          'updatedAt', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        ),
        ?,
@@ -74,9 +88,12 @@ export async function setHmacRotationDrainState(
        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
     [
       HMAC_ROTATION_STATE_KEY,
+      input.phase,
+      input.bridgeVersion,
       input.activeKeyVersion,
       input.previousKeyVersion,
-      modifier,
+      drainModifier,
+      input.setCutoverNow ? 1 : 0,
       input.actorAdminId,
     ],
   );
@@ -84,6 +101,35 @@ export async function setHmacRotationDrainState(
 
 export async function clearHmacRotationDrainState(db: D1Client): Promise<void> {
   await db.execute(`DELETE FROM system_settings WHERE key = ?`, [HMAC_ROTATION_STATE_KEY]);
+}
+
+export async function countActivePerUserResetLocks(db: D1Client): Promise<number> {
+  const row = await db.queryFirst<{ cnt: number }>(
+    `SELECT COUNT(*) AS cnt
+     FROM rate_limits
+     WHERE identifier_type = 'reset_lock'
+       AND blocked_until > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+  );
+  return row?.cnt ?? 0;
+}
+
+export async function countActivePreCutoverRateLimits(
+  db: D1Client,
+  cutoverAtUtc: string,
+): Promise<number> {
+  const row = await db.queryFirst<{ cnt: number }>(
+    `SELECT COUNT(*) AS cnt
+     FROM rate_limits
+     WHERE identifier_type IN ('email', 'ip', 'reset_lock')
+       AND window_started_at <= ?
+       AND (
+         (blocked_until IS NOT NULL AND blocked_until > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+         OR (identifier_type = 'email' AND window_started_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes'))
+         OR (identifier_type = 'ip' AND window_started_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-15 minutes'))
+       )`,
+    [cutoverAtUtc],
+  );
+  return row?.cnt ?? 0;
 }
 
 export async function findActiveEmailWindowMatch(
