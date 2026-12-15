@@ -12,6 +12,7 @@ export interface DbAuthUserRow {
   account_status: 'active' | 'disabled';
   failed_login_attempts: number;
   locked_until: string | null;
+  is_locked_now: number;
 }
 
 export interface DbSessionUserRow {
@@ -57,7 +58,12 @@ export async function findUserForLogin(
 ): Promise<DbAuthUserRow | null> {
   return db.queryFirst<DbAuthUserRow>(
     `SELECT id, name, username, email, password_hash, role, is_publisher,
-            email_verified, account_status, failed_login_attempts, locked_until
+            email_verified, account_status, failed_login_attempts, locked_until,
+            CASE
+              WHEN locked_until IS NOT NULL
+               AND locked_until > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') THEN 1
+              ELSE 0
+            END AS is_locked_now
      FROM users
      WHERE email = ?
      LIMIT 1`,
@@ -474,7 +480,6 @@ export async function completePasswordResetStepB(
   const batchNowIso = new Date().toISOString();
 
   const results = await db.batch([
-    // S0: Permanent token consumption first inside Step B (DB UTC time for expiry & lock)
     db.prepare(
       `UPDATE password_resets
        SET used_at = ?
@@ -523,7 +528,6 @@ export async function completePasswordResetStepB(
         input.lockOwnerId,
       ],
     ),
-    // S1: User password update, email verification & lockout reset (requires S0 + CAS + Lock)
     db.prepare(
       `UPDATE users
        SET password_hash = ?,
@@ -579,7 +583,6 @@ export async function completePasswordResetStepB(
         input.lockOwnerId,
       ],
     ),
-    // S2: Revoke all active sessions (only if S1 + S0 + Lock succeeded)
     db.prepare(
       `UPDATE sessions
        SET revoked_at = ?,
@@ -638,7 +641,6 @@ export async function completePasswordResetStepB(
         input.lockOwnerId,
       ],
     ),
-    // S3: Invalidate all OTHER unused reset tokens for this user
     db.prepare(
       `UPDATE password_resets
        SET used_at = ?
@@ -698,7 +700,6 @@ export async function completePasswordResetStepB(
         input.lockOwnerId,
       ],
     ),
-    // S4: Conditional lock release owned by this worker
     db.prepare(
       `DELETE FROM rate_limits
        WHERE identifier_type = 'reset_lock'
