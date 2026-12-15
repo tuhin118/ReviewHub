@@ -5,6 +5,7 @@ import {
   findActiveEmailWindowMatch,
   findActiveIpWindowMatch,
   hasActivePerUserResetLock,
+  readHmacRotationStateRow,
   releasePerUserResetLockIfOwner,
   reserveGlobalDispatchAttemptAtomic,
   tripProviderQuotaCircuitBreaker,
@@ -29,12 +30,10 @@ export interface AcquiredResetLock {
   lockOwnerId: string;
 }
 
-export function assertNotInRotationDrain(env: Env): void {
-  if (env.AUTH_HMAC_ROTATION_DRAIN === 'true') {
-    throw new ServiceUnavailableError(
-      'Password recovery is temporarily paused for security maintenance. Please try again shortly.',
-    );
-  }
+interface ParsedHmacRotationState {
+  activeKeyVersion: string;
+  previousKeyVersion?: string | null;
+  drainUntil: string;
 }
 
 export function validateHmacSecrets(env: Env): ValidatedHmacSecrets {
@@ -43,6 +42,7 @@ export function validateHmacSecrets(env: Env): ValidatedHmacSecrets {
     throw new ServiceUnavailableError('Rate limit security configuration is missing');
   }
 
+  const keyVersion = env.RATE_LIMIT_KEY_VERSION?.trim() || 'k1';
   const rotationActive = env.RATE_LIMIT_ROTATION_ACTIVE === 'true';
   const hasPreviousProp = env.RATE_LIMIT_HMAC_SECRET_PREVIOUS !== undefined;
 
@@ -61,15 +61,66 @@ export function validateHmacSecrets(env: Env): ValidatedHmacSecrets {
     return {
       currentSecret,
       previousSecret,
-      keyVersion: env.RATE_LIMIT_KEY_VERSION?.trim() || 'rotating',
+      keyVersion,
     };
   }
 
   return {
     currentSecret,
     previousSecret: null,
-    keyVersion: env.RATE_LIMIT_KEY_VERSION?.trim() || 'k1',
+    keyVersion,
   };
+}
+
+/**
+ * Enforces D1-backed rotation drain and activeKeyVersion coordination across
+ * both Old Workers and New Workers during mixed-version deployments.
+ */
+export async function enforceHmacRotationGate(
+  db: D1Client,
+  secrets: ValidatedHmacSecrets,
+): Promise<void> {
+  const row = await readHmacRotationStateRow(db);
+  if (!row) return;
+
+  if (row.is_valid_json !== 1) {
+    throw new ServiceUnavailableError(
+      'Password recovery security rotation state is corrupted',
+    );
+  }
+
+  let parsed: Partial<ParsedHmacRotationState>;
+  try {
+    parsed = JSON.parse(row.value_json) as Partial<ParsedHmacRotationState>;
+  } catch {
+    throw new ServiceUnavailableError(
+      'Password recovery security rotation state is unreadable',
+    );
+  }
+
+  if (
+    !parsed ||
+    typeof parsed.activeKeyVersion !== 'string' ||
+    !parsed.activeKeyVersion.trim() ||
+    typeof parsed.drainUntil !== 'string' ||
+    !parsed.drainUntil.trim()
+  ) {
+    throw new ServiceUnavailableError(
+      'Password recovery security rotation state is incomplete',
+    );
+  }
+
+  if (row.is_draining === 1) {
+    throw new ServiceUnavailableError(
+      'Password recovery is temporarily paused for security key rotation drain. Please try again shortly.',
+    );
+  }
+
+  if (parsed.activeKeyVersion.trim() !== secrets.keyVersion) {
+    throw new ServiceUnavailableError(
+      'Password recovery worker key version mismatch during rotation.',
+    );
+  }
 }
 
 async function deriveScopedHashes(
