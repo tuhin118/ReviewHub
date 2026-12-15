@@ -40,13 +40,13 @@ import {
 import { resolveActivePepperForWrite } from './pepper.ts';
 import {
   acquirePerUserResetLockOrThrow,
+  activateProviderQuotaCircuitBreaker,
   assertGlobalEmailDispatchAvailable,
-  assertNotInRotationDrain,
   enforceForgotPasswordEmailCooldown,
   enforceForgotPasswordIpLimit,
+  enforceHmacRotationGate,
   releasePerUserResetLockSafely,
   tryReserveGlobalEmailDispatch,
-  activateProviderQuotaCircuitBreaker,
   validateHmacSecrets,
 } from './rateLimit.ts';
 import { normalizeEmail, parseJsonBody, validatePasswordInput } from './validation.ts';
@@ -147,8 +147,6 @@ async function handleBrevoFailureOutcome(
     return;
   }
 
-  // Ambiguous outcomes (408, 5xx, network timeout, ambiguous delivery):
-  // Do NOT invalidate token immediately so a delayed/queued email still works within 30m.
   const eventMap = {
     timeout_408: 'BREVO_TIMEOUT_408',
     upstream_5xx: 'BREVO_UPSTREAM_5XX',
@@ -175,7 +173,6 @@ export async function processForgotPassword(
   } = {},
 ): Promise<{ requested: true; notice: string }> {
   assertSameOriginMutation(ctx.request, ctx.url);
-  assertNotInRotationDrain(ctx.env);
 
   const ip = requireTrustedClientIp(ctx.request, ctx.env);
   if (ip !== 'unknown' && (await isIpBlocked(db, ip))) {
@@ -201,8 +198,9 @@ export async function processForgotPassword(
 
   const email = normalizeEmail(body.email);
 
-  // Fail-closed config checks BEFORE user lookup (uniform 503, zero enumeration)
+  // Fail-closed config & D1-backed rotation gate checks BEFORE user lookup (uniform 503)
   const hmacSecrets = validateHmacSecrets(ctx.env);
+  await enforceHmacRotationGate(db, hmacSecrets);
   const emailConfig = validateEmailServiceConfig(ctx.env);
   await resolveActivePepperForWrite(db, ctx.env, {
     ipAddress: ip,
@@ -306,7 +304,6 @@ export async function processResetPassword(
   } = {},
 ): Promise<{ reset: true; requiresLogin: true }> {
   assertSameOriginMutation(ctx.request, ctx.url);
-  assertNotInRotationDrain(ctx.env);
 
   const ip = requireTrustedClientIp(ctx.request, ctx.env);
   if (ip !== 'unknown' && (await isIpBlocked(db, ip))) {
@@ -344,6 +341,7 @@ export async function processResetPassword(
 
   const newPassword = validatePasswordInput(body.password);
   const hmacSecrets = validateHmacSecrets(ctx.env);
+  await enforceHmacRotationGate(db, hmacSecrets);
   const activePepper = await resolveActivePepperForWrite(db, ctx.env, {
     ipAddress: ip,
     endpoint: ctx.url.pathname,
@@ -438,7 +436,6 @@ export async function processResetPassword(
     }
 
     if (!outcome.updatedUser) {
-      // Documented S0=1 / S1=0 fail-closed trade-off: token consumed, password untouched
       await recordSecurityEvent(db, {
         eventType: 'PASSWORD_RESET_CONCURRENT_CONFLICT',
         severity: 'medium',
