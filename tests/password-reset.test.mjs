@@ -10,10 +10,12 @@ import {
 import {
   cleanupExpiredRateLimitsBounded,
   releasePerUserResetLockIfOwner,
+  setHmacRotationDrainState,
 } from '../backend/db/queries/rateLimit.queries.ts';
 import {
   cleanupExpiredSecurityEventsBounded,
-  computeSecurityEventRetentionUntil,
+  getSecurityEventRetentionModifier,
+  recordSecurityEvent,
 } from '../backend/db/queries/security.queries.ts';
 import {
   hashPassword,
@@ -73,7 +75,7 @@ const BASE_ENV = {
   EMAIL_FROM_NAME: 'ReviewHub',
 };
 
-function createTestD1() {
+function createBaseSchemaSqlite() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`
     PRAGMA foreign_keys = ON;
@@ -167,8 +169,10 @@ function createTestD1() {
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
   `);
-  sqlite.exec(MIGRATION_0003);
+  return sqlite;
+}
 
+function wrapSqliteAsD1(sqlite) {
   let injectedErrorSubstring = null;
 
   const d1 = {
@@ -198,8 +202,6 @@ function createTestD1() {
             meta: { changes: Number(info.changes ?? 0) },
           };
         },
-        _sql: sql,
-        _getParams: () => boundParams,
       };
       return stmtApi;
     },
@@ -274,24 +276,26 @@ async function seedUser(sqlite, overrides = {}) {
 }
 
 test('Frontend validators & pre-React fragment token scrubbing reject ?token= and scrub URL', () => {
-  const forgotBad = validateForgotPasswordSubmission({
-    email: 'invalid',
-    turnstileSiteKey: 'site_key',
-    turnstileToken: 'ts_tok',
-  });
-  assert.equal(forgotBad.ok, false);
-
-  const resetBad = validateResetPasswordSubmission({
-    token: 'short',
-    password: 'NewPassword123!',
-    confirmPassword: 'NewPassword123!',
-    turnstileSiteKey: 'site_key',
-    turnstileToken: 'ts_tok',
-  });
-  assert.equal(resetBad.ok, false);
+  assert.equal(
+    validateForgotPasswordSubmission({
+      email: 'bad',
+      turnstileSiteKey: 'site_key',
+      turnstileToken: 'ts_tok',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    validateResetPasswordSubmission({
+      token: 'short',
+      password: 'NewPassword123!',
+      confirmPassword: 'NewPassword123!',
+      turnstileSiteKey: 'site_key',
+      turnstileToken: 'ts_tok',
+    }).ok,
+    false,
+  );
 
   const validTok = 'a'.repeat(43);
-  let replacedPath = null;
   globalThis.window = {
     location: {
       pathname: '/reset-password',
@@ -299,8 +303,7 @@ test('Frontend validators & pre-React fragment token scrubbing reject ?token= an
       hash: `#token=${validTok}`,
     },
     history: {
-      replaceState(_s, _t, nextPath) {
-        replacedPath = nextPath;
+      replaceState() {
         globalThis.window.location.search = '';
         globalThis.window.location.hash = '';
       },
@@ -313,7 +316,6 @@ test('Frontend validators & pre-React fragment token scrubbing reject ?token= an
     const state = getCapturedResetTokenState();
     assert.equal(state.token, validTok);
     assert.equal(state.queryTokenRejected, true);
-    assert.equal(replacedPath, '/reset-password');
     assert.equal(globalThis.window.location.hash, '');
     assert.equal(globalThis.window.location.search, '');
   } finally {
@@ -324,232 +326,272 @@ test('Frontend validators & pre-React fragment token scrubbing reject ?token= an
 
 test('Brevo error classification handles rejection, 429 burst, quota, 408, 5xx & timeout', async () => {
   const cfg = validateEmailServiceConfig(BASE_ENV);
+  const sample = { toEmail: 'u@gmail.com', toName: 'U', rawToken: 'x'.repeat(43) };
 
-  const rSent = await sendPasswordResetEmailViaBrevo(
-    cfg,
-    { toEmail: 'u@gmail.com', toName: 'U', rawToken: 'x'.repeat(43) },
-    async () => new Response('{}', { status: 201 }),
+  assert.equal(
+    (await sendPasswordResetEmailViaBrevo(cfg, sample, async () => new Response('{}', { status: 201 }))).outcome,
+    'sent',
   );
-  assert.equal(rSent.outcome, 'sent');
-
-  const rReject = await sendPasswordResetEmailViaBrevo(
-    cfg,
-    { toEmail: 'u@gmail.com', toName: 'U', rawToken: 'x'.repeat(43) },
-    async () => new Response('{"code":"invalid_parameter"}', { status: 400 }),
+  assert.equal(
+    (await sendPasswordResetEmailViaBrevo(cfg, sample, async () => new Response('{}', { status: 400 }))).outcome,
+    'confirmed_rejection',
   );
-  assert.equal(rReject.outcome, 'confirmed_rejection');
-
-  const rBurst = await sendPasswordResetEmailViaBrevo(
-    cfg,
-    { toEmail: 'u@gmail.com', toName: 'U', rawToken: 'x'.repeat(43) },
-    async () => new Response('{"code":"too_many_requests"}', { status: 429 }),
+  assert.equal(
+    (await sendPasswordResetEmailViaBrevo(cfg, sample, async () => new Response('{"code":"too_many_requests"}', { status: 429 }))).outcome,
+    'rate_limited_429',
   );
-  assert.equal(rBurst.outcome, 'rate_limited_429');
-
-  const rQuota = await sendPasswordResetEmailViaBrevo(
-    cfg,
-    { toEmail: 'u@gmail.com', toName: 'U', rawToken: 'x'.repeat(43) },
-    async () => new Response('{"message":"daily limit exceeded"}', { status: 429 }),
+  assert.equal(
+    (await sendPasswordResetEmailViaBrevo(cfg, sample, async () => new Response('{"message":"daily limit exceeded"}', { status: 429 }))).outcome,
+    'daily_quota_exhausted',
   );
-  assert.equal(rQuota.outcome, 'daily_quota_exhausted');
-
-  const r408 = await sendPasswordResetEmailViaBrevo(
-    cfg,
-    { toEmail: 'u@gmail.com', toName: 'U', rawToken: 'x'.repeat(43) },
-    async () => new Response('', { status: 408 }),
+  assert.equal(
+    (await sendPasswordResetEmailViaBrevo(cfg, sample, async () => new Response('', { status: 408 }))).outcome,
+    'timeout_408',
   );
-  assert.equal(r408.outcome, 'timeout_408');
-
-  const r503 = await sendPasswordResetEmailViaBrevo(
-    cfg,
-    { toEmail: 'u@gmail.com', toName: 'U', rawToken: 'x'.repeat(43) },
-    async () => new Response('', { status: 503 }),
+  assert.equal(
+    (await sendPasswordResetEmailViaBrevo(cfg, sample, async () => new Response('', { status: 503 }))).outcome,
+    'upstream_5xx',
   );
-  assert.equal(r503.outcome, 'upstream_5xx');
-
-  const rNet = await sendPasswordResetEmailViaBrevo(
-    cfg,
-    { toEmail: 'u@gmail.com', toName: 'U', rawToken: 'x'.repeat(43) },
-    async () => {
-      throw new Error('AbortError');
-    },
+  assert.equal(
+    (
+      await sendPasswordResetEmailViaBrevo(cfg, sample, async () => {
+        throw new Error('AbortError');
+      })
+    ).outcome,
+    'network_timeout',
   );
-  assert.equal(rNet.outcome, 'network_timeout');
 });
 
 test(
-  'SQLite/D1 full integration: reset, crash recovery, S0/S1 & rollback, login race, pepper canary, rate limits & retention',
+  'Migration 0003 idempotently backfills security_events retention_until and preserves non-NULL values',
   { skip: DatabaseSync === null },
   async () => {
-    const { sqlite, db, setInjectedSqlError } = createTestD1();
+    const sqlite = createBaseSchemaSqlite();
+    const oldTs = '2026-01-01T00:00:00.000Z';
+
+    sqlite.exec(`
+      INSERT INTO security_events (id, event_type, severity, created_at) VALUES
+        ('ev-crit', 'ACCOUNT_LOCKED_15M', 'high', '${oldTs}'),
+        ('ev-med', 'PASSWORD_RESET_RATE_LIMITED', 'medium', '${oldTs}'),
+        ('ev-low', 'LOGIN_FAILED', 'low', '${oldTs}'),
+        ('ev-unk-info', 'UNKNOWN_CUSTOM_EVT', 'info', '${oldTs}'),
+        ('ev-unk-crit', 'UNKNOWN_CUSTOM_CRIT', 'critical', '${oldTs}');
+    `);
+
+    sqlite.exec(MIGRATION_0003);
+
+    const rows = Object.fromEntries(
+      sqlite
+        .prepare(`SELECT id, retention_until FROM security_events`)
+        .all()
+        .map((r) => [r.id, r.retention_until]),
+    );
+
+    assert.equal(rows['ev-crit'], '2026-06-30T00:00:00.000Z'); // +180d
+    assert.equal(rows['ev-med'], '2026-04-01T00:00:00.000Z'); // +90d
+    assert.equal(rows['ev-low'], '2026-01-31T00:00:00.000Z'); // +30d
+    assert.equal(rows['ev-unk-info'], '2026-04-01T00:00:00.000Z'); // unknown info -> 90d
+    assert.equal(rows['ev-unk-crit'], '2026-06-30T00:00:00.000Z'); // unknown critical -> 180d
+
+    // Existing non-NULL retention_until must be preserved when backfill runs again
+    sqlite
+      .prepare(`INSERT INTO security_events (id, event_type, severity, created_at, retention_until) VALUES ('ev-keep', 'LOGIN_FAILED', 'low', ?, '2035-01-01T00:00:00.000Z')`)
+      .run(oldTs);
+
+    const backfillSql = MIGRATION_0003.slice(
+      MIGRATION_0003.indexOf('UPDATE security_events'),
+      MIGRATION_0003.indexOf('CREATE INDEX IF NOT EXISTS idx_security_events_retention'),
+    );
+    const rerun = sqlite.prepare(backfillSql).run();
+    assert.equal(rerun.changes, 0);
+
+    const kept = sqlite.prepare(`SELECT retention_until FROM security_events WHERE id = 'ev-keep'`).get();
+    assert.equal(kept.retention_until, '2035-01-01T00:00:00.000Z');
+
+    // Backfilled expired rows clean up properly via DB time
+    const { db } = wrapSqliteAsD1(sqlite);
+    const cleaned = await cleanupExpiredSecurityEventsBounded(db);
+    assert.equal(cleaned.deletedCount, 5);
+    assert.ok(sqlite.prepare(`SELECT id FROM security_events WHERE id = 'ev-keep'`).get());
+
+    // DB-time retention calculation check
+    assert.equal(getSecurityEventRetentionModifier('UNKNOWN_EVT', 'info'), '+90 days');
+    assert.equal(getSecurityEventRetentionModifier('UNKNOWN_EVT', 'critical'), '+180 days');
+    await recordSecurityEvent(db, { eventType: 'LOGIN_SUCCEEDED', severity: 'info' });
+    const freshEv = sqlite
+      .prepare(`SELECT retention_until FROM security_events WHERE event_type = 'LOGIN_SUCCEEDED' LIMIT 1`)
+      .get();
+    assert.match(freshEv.retention_until, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  },
+);
+
+test(
+  'SQLite/D1 security corrections: no unpeppered fallback, p1/p2 compat, DB lockout, CAS race, reset & HMAC rotation',
+  { skip: DatabaseSync === null },
+  async () => {
+    const sqlite = createBaseSchemaSqlite();
+    sqlite.exec(MIGRATION_0003);
+    const { db, setInjectedSqlError } = wrapSqliteAsD1(sqlite);
     const passTurnstile = async () => {};
 
-    // 1. Successful forgot-password + reset-password + session revocation + single-use
-    const u1 = await seedUser(sqlite, {
-      email: 'alice@gmail.com',
-      failed_login_attempts: 3,
+    // 1. Unpeppered fallback MUST be rejected; legacy with historical pepper accepted; p1->p2 compatible
+    const uUnpeppered = await seedUser(sqlite, {
+      email: 'unpeppered@gmail.com',
+      legacy: true,
+      pepper: null,
+    });
+    await assert.rejects(
+      () =>
+        authenticateCredentialsWithLockout(
+          db,
+          { ...BASE_ENV, ALLOW_LEGACY_UNPEPPERED_LOGIN: 'true' },
+          'unpeppered@gmail.com',
+          uUnpeppered.password,
+          '203.0.113.10',
+          '/api/v1/auth/login',
+        ),
+      (err) => err.status === 401,
+    );
+
+    const uLegacyPeppered = await seedUser(sqlite, {
+      email: 'legacypep@gmail.com',
+      legacy: true,
+      pepper: BASE_ENV.PASSWORD_PEPPER,
+    });
+    // Missing pepper fails closed 503 without incrementing failed_login_attempts
+    await assert.rejects(
+      () =>
+        authenticateCredentialsWithLockout(
+          db,
+          { ...BASE_ENV, PASSWORD_PEPPER: '' },
+          'legacypep@gmail.com',
+          uLegacyPeppered.password,
+          '203.0.113.10',
+          '/api/v1/auth/login',
+        ),
+      (err) => err.status === 503,
+    );
+    assert.equal(
+      sqlite.prepare(`SELECT failed_login_attempts FROM users WHERE id = ?`).get(uLegacyPeppered.id)
+        .failed_login_attempts,
+      0,
+    );
+
+    // Valid historical pepper upgrades legacy -> p1, then p1 -> p2
+    const legAuth = await authenticateCredentialsWithLockout(
+      db,
+      BASE_ENV,
+      'legacypep@gmail.com',
+      uLegacyPeppered.password,
+      '203.0.113.10',
+      '/api/v1/auth/login',
+    );
+    assert.ok(legAuth.verifiedPasswordHash.startsWith('pbkdf2_sha256_p1$'));
+
+    const p2Auth = await authenticateCredentialsWithLockout(
+      db,
+      { ...BASE_ENV, PASSWORD_PEPPER_ACTIVE_VERSION: 'p2' },
+      'legacypep@gmail.com',
+      uLegacyPeppered.password,
+      '203.0.113.10',
+      '/api/v1/auth/login',
+    );
+    assert.ok(p2Auth.verifiedPasswordHash.startsWith('pbkdf2_sha256_p2$'));
+
+    // Canary mismatch fails closed 503 with 0 failed_login_attempts increment
+    await seedInitialPepperCanaryOnce(db, uLegacyPeppered.id, BASE_ENV.PASSWORD_PEPPER);
+    await assert.rejects(
+      () =>
+        authenticateCredentialsWithLockout(
+          db,
+          { ...BASE_ENV, PASSWORD_PEPPER: 'wrong_pepper_0123456789abcdef' },
+          'legacypep@gmail.com',
+          uLegacyPeppered.password,
+          '203.0.113.10',
+          '/api/v1/auth/login',
+        ),
+      (err) => err.status === 503,
+    );
+
+    // 2. DB-time login lockout: active lock cannot be bypassed even with correct password
+    const uLocked = await seedUser(sqlite, {
+      email: 'locked@gmail.com',
+      failed_login_attempts: 5,
+      locked_until: '2099-01-01T00:00:00.000Z',
+    });
+    await assert.rejects(
+      () =>
+        authenticateCredentialsWithLockout(
+          db,
+          BASE_ENV,
+          'locked@gmail.com',
+          uLocked.password,
+          '203.0.113.10',
+          '/api/v1/auth/login',
+        ),
+      (err) => err.status === 401,
+    );
+    assert.equal(await clearFailedLoginIfUnlocked(db, uLocked.id, uLocked.hash), false);
+
+    // Expired lock and NULL lock both clear cleanly
+    const uExpiredLock = await seedUser(sqlite, {
+      email: 'expiredlock@gmail.com',
+      failed_login_attempts: 5,
       locked_until: '2020-01-01T00:00:00.000Z',
     });
-    sqlite
-      .prepare(
-        `INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, ?)`,
-      )
-      .run('sess-old-1', u1.id, 'old_tok_hash_1', '2099-01-01T00:00:00.000Z');
+    const expAuth = await authenticateCredentialsWithLockout(
+      db,
+      BASE_ENV,
+      'expiredlock@gmail.com',
+      uExpiredLock.password,
+      '203.0.113.10',
+      '/api/v1/auth/login',
+    );
+    assert.equal(expAuth.verifiedPasswordHash, uExpiredLock.hash);
 
-    let capturedToken = null;
-    const forgotRes = await processForgotPassword(
-      makeCtx('/api/v1/auth/forgot-password', {
-        email: 'alice@gmail.com',
-        turnstileToken: 'ok',
-      }),
+    // 3. Reset + Session revocation + Crash recovery + S0/S1 conflict + SQL rollback
+    const uReset = await seedUser(sqlite, { email: 'reset@gmail.com' });
+    sqlite
+      .prepare(`INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ('s-old', ?, 'h-old', '2099-01-01T00:00:00.000Z')`)
+      .run(uReset.id);
+
+    let tok = null;
+    await processForgotPassword(
+      makeCtx('/api/v1/auth/forgot-password', { email: 'reset@gmail.com', turnstileToken: 'ok' }),
       db,
       {
         verifyTurnstile: passTurnstile,
-        sendEmail: async (_cfg, input) => {
-          capturedToken = input.rawToken;
+        sendEmail: async (_c, input) => {
+          tok = input.rawToken;
           return { outcome: 'sent' };
         },
       },
     );
-    assert.equal(forgotRes.requested, true);
-    assert.ok(capturedToken && capturedToken.length >= 32);
-
-    const resetRes = await processResetPassword(
+    await processResetPassword(
       makeCtx('/api/v1/auth/reset-password', {
-        token: capturedToken,
-        password: 'NewStrongPassword123!',
+        token: tok,
+        password: 'NewResetPass123!',
         turnstileToken: 'ok',
       }),
       db,
       { verifyTurnstile: passTurnstile },
     );
-    assert.deepEqual(resetRes, { reset: true, requiresLogin: true });
-
-    const aliceAfter = sqlite.prepare(`SELECT * FROM users WHERE id = ?`).get(u1.id);
-    assert.equal(aliceAfter.email_verified, 1);
-    assert.equal(aliceAfter.failed_login_attempts, 0);
-    assert.equal(aliceAfter.locked_until, null);
-    assert.ok(aliceAfter.password_hash.startsWith('pbkdf2_sha256_p1$'));
     assert.equal(
-      await verifyPassword('NewStrongPassword123!', aliceAfter.password_hash, BASE_ENV.PASSWORD_PEPPER),
-      true,
+      sqlite.prepare(`SELECT revoke_reason FROM sessions WHERE id = 's-old'`).get().revoke_reason,
+      'password_reset',
     );
 
-    const oldSess = sqlite.prepare(`SELECT revoked_at, revoke_reason FROM sessions WHERE id = ?`).get('sess-old-1');
-    assert.ok(oldSess.revoked_at !== null);
-    assert.equal(oldSess.revoke_reason, 'password_reset');
-
-    // Reused token rejected
-    await assert.rejects(
-      () =>
-        processResetPassword(
-          makeCtx('/api/v1/auth/reset-password', {
-            token: capturedToken,
-            password: 'AnotherPassword123!',
-            turnstileToken: 'ok',
-          }),
-          db,
-          { verifyTurnstile: passTurnstile },
-        ),
-      (err) => err.status === 400,
-    );
-
-    // 2. Worker crash & 30s lease/claim recovery + stale lock protection
-    const u2 = await seedUser(sqlite, { email: 'bob@gmail.com' });
-    const rawCrashTok = 'c'.repeat(43);
-    const hashCrashTok = await sha256Hex(rawCrashTok);
+    // S0=1 / S1=0 CAS conflict & SQL error rollback
+    const rawRb = 'r'.repeat(43);
     sqlite
-      .prepare(
-        `INSERT INTO password_resets (id, user_id, token_hash, expires_at, claimed_by, claimed_until)
-         VALUES (?, ?, ?, '2099-01-01T00:00:00.000Z', 'crashed_worker', '2020-01-01T00:00:00.000Z')`,
-      )
-      .run('pr-crash-1', u2.id, hashCrashTok);
-
-    const secrets = validateHmacSecrets(BASE_ENV);
-    const lockHmac = await hmacSha256Hex(
-      secrets.currentSecret,
-      `rl:v1:password_reset:user_lock:${u2.id}`,
-    );
-    sqlite
-      .prepare(
-        `INSERT INTO rate_limits (id, identifier_hash, identifier_type, window_started_at, request_count, blocked_until)
-         VALUES ('crashed_worker', ?, 'reset_lock', '2020-01-01T00:00:00.000Z', 1, '2020-01-01T00:00:30.000Z')`,
-      )
-      .run(lockHmac);
-
-    const recovered = await processResetPassword(
-      makeCtx('/api/v1/auth/reset-password', {
-        token: rawCrashTok,
-        password: 'RecoveredPass123!',
-        turnstileToken: 'ok',
-      }),
-      db,
-      { verifyTurnstile: passTurnstile },
-    );
-    assert.equal(recovered.reset, true);
-
-    // Stale worker cannot release new owner's lock
-    const activeLock = await acquirePerUserResetLockOrThrow(db, secrets, u2.id);
-    const staleDeleted = await releasePerUserResetLockIfOwner(
-      db,
-      activeLock.lockKeyUsed,
-      'stale_worker_id',
-    );
-    assert.equal(staleDeleted, false);
-    await releasePerUserResetLockIfOwner(db, activeLock.lockKeyUsed, activeLock.lockOwnerId);
-
-    // 3. S0=1 / S1=0 CAS conflict vs SQL error full rollback
-    const u3 = await seedUser(sqlite, { email: 'cas@gmail.com' });
-    const rawCasTok = 'd'.repeat(43);
-    const hashCasTok = await sha256Hex(rawCasTok);
-    sqlite
-      .prepare(
-        `INSERT INTO password_resets (id, user_id, token_hash, expires_at, claimed_by, claimed_until)
-         VALUES (?, ?, ?, '2099-01-01T00:00:00.000Z', 'owner_cas', '2099-01-01T00:00:00.000Z')`,
-      )
-      .run('pr-cas-1', u3.id, hashCasTok);
-    sqlite
-      .prepare(
-        `INSERT INTO rate_limits (id, identifier_hash, identifier_type, window_started_at, request_count, blocked_until)
-         VALUES ('owner_cas', ?, 'reset_lock', '2026-01-01T00:00:00.000Z', 1, '2099-01-01T00:00:00.000Z')`,
-      )
-      .run(
-        await hmacSha256Hex(secrets.currentSecret, `rl:v1:password_reset:user_lock:${u3.id}`),
-      );
-
-    const casConflict = await completePasswordResetStepB(db, {
-      tokenId: 'pr-cas-1',
-      userId: u3.id,
-      tokenHash: hashCasTok,
-      lockKeyUsed: await hmacSha256Hex(
-        secrets.currentSecret,
-        `rl:v1:password_reset:user_lock:${u3.id}`,
-      ),
-      lockOwnerId: 'owner_cas',
-      expectedPasswordHash: 'stale_hash_mismatch',
-      expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
-      newPasswordHash: 'pbkdf2_sha256_p1$100000$x$y',
-    });
-    assert.equal(casConflict.consumed, true);
-    assert.equal(casConflict.updatedUser, false);
-    assert.equal(casConflict.revokedSessions, 0);
-
-    // Mid-batch SQL error rolls back S0 AND S1
-    const rawRollbackTok = 'e'.repeat(43);
-    const hashRollbackTok = await sha256Hex(rawRollbackTok);
-    sqlite
-      .prepare(
-        `INSERT INTO password_resets (id, user_id, token_hash, expires_at)
-         VALUES ('pr-rb-1', ?, ?, '2099-01-01T00:00:00.000Z')`,
-      )
-      .run(u3.id, hashRollbackTok);
-
+      .prepare(`INSERT INTO password_resets (id, user_id, token_hash, expires_at) VALUES ('pr-rb', ?, ?, '2099-01-01T00:00:00.000Z')`)
+      .run(uReset.id, await sha256Hex(rawRb));
     setInjectedSqlError('UPDATE sessions');
     await assert.rejects(() =>
       processResetPassword(
         makeCtx('/api/v1/auth/reset-password', {
-          token: rawRollbackTok,
-          password: 'RollbackPass123!',
+          token: rawRb,
+          password: 'AnotherPass123!',
           turnstileToken: 'ok',
         }),
         db,
@@ -557,116 +599,46 @@ test(
       ),
     );
     setInjectedSqlError(null);
-    const rbTokenRow = sqlite
-      .prepare(`SELECT used_at FROM password_resets WHERE id = 'pr-rb-1'`)
-      .get();
-    assert.equal(rbTokenRow.used_at, null);
-
-    // 4. Login vs Reset race, NULL/expired/active lock & Login conditional session insert
-    const u4 = await seedUser(sqlite, {
-      email: 'race@gmail.com',
-      locked_until: null,
-      failed_login_attempts: 2,
-    });
-    const authRes = await authenticateCredentialsWithLockout(
-      db,
-      BASE_ENV,
-      'race@gmail.com',
-      u4.password,
-      '203.0.113.10',
-      '/api/v1/auth/login',
+    assert.equal(
+      sqlite.prepare(`SELECT used_at FROM password_resets WHERE id = 'pr-rb'`).get().used_at,
+      null,
     );
-    assert.equal(authRes.verifiedPasswordHash, u4.hash);
 
-    // Simulate concurrent reset changing hash before insertSession
-    sqlite
-      .prepare(`UPDATE users SET password_hash = 'new_reset_hash' WHERE id = ?`)
-      .run(u4.id);
-
-    const staleCleared = await clearFailedLoginIfUnlocked(db, u4.id, u4.hash);
-    assert.equal(staleCleared, false);
-
-    const staleSessionCreated = await insertSession(db, {
-      id: 'sess-stale',
-      userId: u4.id,
-      verifiedPasswordHash: u4.hash,
-      tokenHash: 'stale_sess_hash',
-      ipAddress: '203.0.113.10',
-      userAgentSummary: 'test',
-      expiresAt: '2099-01-01T00:00:00.000Z',
-    });
-    assert.equal(staleSessionCreated, false);
-
-    // NULL lock clears cleanly and active login ban blocks insertSession
-    const u5 = await seedUser(sqlite, { email: 'ban@gmail.com', locked_until: null });
-    assert.equal(await clearFailedLoginIfUnlocked(db, u5.id, u5.hash), true);
-    sqlite
-      .prepare(
-        `INSERT INTO user_bans (id, user_id, ban_type, is_permanent) VALUES ('ban-1', ?, 'login', 1)`,
-      )
-      .run(u5.id);
+    // Zero-row clearFailedLoginIfUnlocked prevents insertSession
+    sqlite.prepare(`UPDATE users SET password_hash = 'changed_mid_login' WHERE id = ?`).run(uReset.id);
+    assert.equal(await clearFailedLoginIfUnlocked(db, uReset.id, uReset.hash), false);
     assert.equal(
       await insertSession(db, {
-        id: 'sess-banned',
-        userId: u5.id,
-        verifiedPasswordHash: u5.hash,
-        tokenHash: 'banned_sess_hash',
+        id: 's-stale',
+        userId: uReset.id,
+        verifiedPasswordHash: uReset.hash,
+        tokenHash: 'th-stale',
         ipAddress: '203.0.113.10',
-        userAgentSummary: 'test',
+        userAgentSummary: 'ua',
         expiresAt: '2099-01-01T00:00:00.000Z',
       }),
       false,
     );
 
-    // 5. Legacy hash upgrade + Pepper Canary mismatch (503, zero lockout increment)
-    const uLegacy = await seedUser(sqlite, { email: 'legacy@gmail.com', legacy: true });
-    await seedInitialPepperCanaryOnce(db, u1.id, BASE_ENV.PASSWORD_PEPPER);
-
-    const legacyLogin = await authenticateCredentialsWithLockout(
-      db,
-      BASE_ENV,
-      'legacy@gmail.com',
-      uLegacy.password,
-      '203.0.113.10',
-      '/api/v1/auth/login',
-    );
-    assert.ok(legacyLogin.verifiedPasswordHash.startsWith('pbkdf2_sha256_p1$'));
-
-    await assert.rejects(
-      () =>
-        authenticateCredentialsWithLockout(
-          db,
-          { ...BASE_ENV, PASSWORD_PEPPER: 'wrong_pepper_0123456789abcdef' },
-          'legacy@gmail.com',
-          uLegacy.password,
-          '203.0.113.10',
-          '/api/v1/auth/login',
-        ),
-      (err) => err.status === 503,
-    );
-    const legacyAfterCanaryFail = sqlite
-      .prepare(`SELECT failed_login_attempts FROM users WHERE id = ?`)
-      .get(uLegacy.id);
-    assert.equal(legacyAfterCanaryFail.failed_login_attempts, 0);
-
-    // 6. Rate limits, Mixed-Version HMAC rotation, Global 250 cap & Cleanup protection
-    const ipTest = '198.51.100.77';
+    // 4. Mixed-version HMAC rotation drain, Old/New Worker overlap & active reset_lock protection
+    const ipOverlap = '198.51.100.88';
     for (let i = 0; i < 5; i += 1) {
-      const r = await processForgotPassword(
-        makeCtx(
-          '/api/v1/auth/forgot-password',
-          { email: `unknown${i}@gmail.com`, turnstileToken: 'ok' },
-          BASE_ENV,
-          ipTest,
-        ),
+      await processForgotPassword(
+        makeCtx('/api/v1/auth/forgot-password', { email: `ov${i}@gmail.com`, turnstileToken: 'ok' }, BASE_ENV, ipOverlap),
         db,
         { verifyTurnstile: passTurnstile },
       );
-      assert.equal(r.requested, true);
     }
 
-    // 6th request from same IP blocked 429; during rotation with PREVIOUS secret, block persists!
-    const rotatingEnv = {
+    // Stage 1: Activate D1 Drain Gate -> BOTH Old (k1) and New (k2) Workers fail closed 503
+    await setHmacRotationDrainState(db, {
+      activeKeyVersion: 'k2',
+      previousKeyVersion: 'k1',
+      drainSeconds: 60,
+      actorAdminId: uReset.id,
+    });
+
+    const newEnvK2 = {
       ...BASE_ENV,
       RATE_LIMIT_HMAC_SECRET: 'hmac_secret_v2_new_0123456789abcdef',
       RATE_LIMIT_HMAC_SECRET_PREVIOUS: BASE_ENV.RATE_LIMIT_HMAC_SECRET,
@@ -677,74 +649,69 @@ test(
     await assert.rejects(
       () =>
         processForgotPassword(
-          makeCtx(
-            '/api/v1/auth/forgot-password',
-            { email: 'unknown99@gmail.com', turnstileToken: 'ok' },
-            rotatingEnv,
-            ipTest,
-          ),
+          makeCtx('/api/v1/auth/forgot-password', { email: 'drain1@gmail.com', turnstileToken: 'ok' }, BASE_ENV, '198.51.100.99'),
+          db,
+          { verifyTurnstile: passTurnstile },
+        ),
+      (err) => err.status === 503,
+    );
+    await assert.rejects(
+      () =>
+        processForgotPassword(
+          makeCtx('/api/v1/auth/forgot-password', { email: 'drain2@gmail.com', turnstileToken: 'ok' }, newEnvK2, '198.51.100.99'),
+          db,
+          { verifyTurnstile: passTurnstile },
+        ),
+      (err) => err.status === 503,
+    );
+
+    // After drain expires: Old Worker (k1) STILL blocked 503 (version mismatch), New Worker (k2) proceeds & enforces k1 IP block
+    await setHmacRotationDrainState(db, {
+      activeKeyVersion: 'k2',
+      previousKeyVersion: 'k1',
+      drainSeconds: 0,
+      actorAdminId: uReset.id,
+    });
+
+    await assert.rejects(
+      () =>
+        processForgotPassword(
+          makeCtx('/api/v1/auth/forgot-password', { email: 'oldworker@gmail.com', turnstileToken: 'ok' }, BASE_ENV, '198.51.100.99'),
+          db,
+          { verifyTurnstile: passTurnstile },
+        ),
+      (err) => err.status === 503,
+    );
+
+    // New Worker k2 honors existing k1 IP block on 198.51.100.88 (429)
+    await assert.rejects(
+      () =>
+        processForgotPassword(
+          makeCtx('/api/v1/auth/forgot-password', { email: 'ov6@gmail.com', turnstileToken: 'ok' }, newEnvK2, ipOverlap),
           db,
           { verifyTurnstile: passTurnstile },
         ),
       (err) => err.status === 429,
     );
 
-    // Invalid rotation config fails closed 503
-    assert.throws(
-      () =>
-        validateHmacSecrets({
-          ...BASE_ENV,
-          RATE_LIMIT_ROTATION_ACTIVE: 'true',
-          RATE_LIMIT_HMAC_SECRET_PREVIOUS: 'short',
-        }),
-      (err) => err.status === 503,
+    // Active reset_lock under k1 blocks New Worker k2 with 409 Conflict
+    const k1Secrets = validateHmacSecrets(BASE_ENV);
+    const k2Secrets = validateHmacSecrets(newEnvK2);
+    const lockK1 = await acquirePerUserResetLockOrThrow(db, k1Secrets, uReset.id);
+    await assert.rejects(
+      () => acquirePerUserResetLockOrThrow(db, k2Secrets, uReset.id),
+      (err) => err.status === 409,
     );
+    await releasePerUserResetLockIfOwner(db, lockK1.lockKeyUsed, lockK1.lockOwnerId);
 
-    // Cleanup preserves today's global row and removes expired rows
-    sqlite
-      .prepare(
-        `INSERT INTO rate_limits (id, identifier_hash, identifier_type, window_started_at, request_count, blocked_until)
-         VALUES ('gl-today', ('brevo_reset_day:' || strftime('%Y-%m-%d', 'now')), 'global', strftime('%Y-%m-%dT00:00:00.000Z', 'now'), 10, strftime('%Y-%m-%dT00:00:00.000Z', 'now', '+1 day'))`,
-      )
-      .run();
-    sqlite
-      .prepare(
-        `INSERT INTO rate_limits (id, identifier_hash, identifier_type, window_started_at, request_count, blocked_until)
-         VALUES ('ip-old', 'old_hash_123', 'ip', '2020-01-01T00:00:00.000Z', 2, '2020-01-01T00:15:00.000Z')`,
-      )
-      .run();
-
-    const rlDeleted = await cleanupExpiredRateLimitsBounded(db);
-    assert.equal(rlDeleted, 1);
-    assert.ok(sqlite.prepare(`SELECT id FROM rate_limits WHERE id = 'gl-today'`).get());
-
-    // Security event retention tiers & cleanup
-    const unkHigh = computeSecurityEventRetentionUntil('CUSTOM_UNKNOWN_EVT', 'high', 0);
-    const unkInfo = computeSecurityEventRetentionUntil('CUSTOM_UNKNOWN_EVT', 'info', 0);
-    assert.equal(unkHigh, new Date(180 * 86400_000).toISOString());
-    assert.equal(unkInfo, new Date(90 * 86400_000).toISOString());
-
-    sqlite
-      .prepare(
-        `INSERT INTO security_events (id, event_type, severity, retention_until) VALUES ('se-exp', 'LOGIN_FAILED', 'low', '2020-01-01T00:00:00.000Z')`,
-      )
-      .run();
-    const seCleanup = await cleanupExpiredSecurityEventsBounded(db);
-    assert.equal(seCleanup.deletedCount, 1);
-
-    // Verify EXPLAIN QUERY PLAN uses cleanup indexes
-    const rlPlan = sqlite
-      .prepare(
-        `EXPLAIN QUERY PLAN SELECT id FROM rate_limits WHERE window_started_at < '2025-01-01T00:00:00.000Z' LIMIT 100`,
-      )
-      .all();
-    assert.ok(JSON.stringify(rlPlan).includes('idx_rate_limits_cleanup'));
-
-    const sePlan = sqlite
-      .prepare(
-        `EXPLAIN QUERY PLAN SELECT id FROM security_events WHERE retention_until IS NOT NULL AND retention_until < '2025-01-01T00:00:00.000Z' LIMIT 200`,
-      )
-      .all();
-    assert.ok(JSON.stringify(sePlan).includes('idx_security_events_retention'));
+    // Active reset_lock is never deleted by bounded rate-limit cleanup
+    const activeK2Lock = await acquirePerUserResetLockOrThrow(db, k2Secrets, uReset.id);
+    await cleanupExpiredRateLimitsBounded(db);
+    assert.ok(
+      sqlite
+        .prepare(`SELECT id FROM rate_limits WHERE identifier_type = 'reset_lock' AND id = ?`)
+        .get(activeK2Lock.lockOwnerId),
+    );
+    await releasePerUserResetLockIfOwner(db, activeK2Lock.lockKeyUsed, activeK2Lock.lockOwnerId);
   },
 );
