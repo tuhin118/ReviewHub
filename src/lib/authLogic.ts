@@ -1,12 +1,10 @@
 import type {
-  AuthForgotPasswordData,
   AuthForgotPasswordRequest,
   AuthLoginData,
   AuthLoginRequest,
   AuthLogoutData,
   AuthRegisterData,
   AuthRegisterRequest,
-  AuthResetPasswordData,
   AuthResetPasswordRequest,
   AuthSessionData,
   AuthUser,
@@ -227,10 +225,7 @@ export function validateForgotPasswordSubmission(input: {
 
   const turnstileToken = input.turnstileToken.trim();
   if (!turnstileToken) {
-    return {
-      ok: false,
-      message: 'Please complete the security CAPTCHA check before requesting recovery.',
-    };
+    return { ok: false, message: 'Please complete the security CAPTCHA check before requesting recovery.' };
   }
 
   return {
@@ -275,10 +270,7 @@ export function validateResetPasswordSubmission(input: {
 
   const turnstileToken = input.turnstileToken.trim();
   if (!turnstileToken) {
-    return {
-      ok: false,
-      message: 'Please complete the security CAPTCHA check before resetting your password.',
-    };
+    return { ok: false, message: 'Please complete the security CAPTCHA check before resetting your password.' };
   }
 
   return {
@@ -360,7 +352,6 @@ export function createAuthSessionController(requestFn: AuthRequestFn): AuthSessi
 
   const listeners = new Set<AuthSnapshotListener>();
 
-  // Generation & sequence guards prevent stale session responses from overwriting newer login/logout state
   let authGeneration = 0;
   let refreshSeq = 0;
   let inFlightRefresh: Promise<AuthSessionSnapshot> | null = null;
@@ -517,7 +508,6 @@ export function createAuthSessionController(requestFn: AuthRequestFn): AuthSessi
     try {
       await requestFn<AuthLogoutData>('/auth/logout', { method: 'POST' });
 
-      // Only clear local session after backend confirms logout
       authGeneration += 1;
       inFlightRefresh = null;
 
