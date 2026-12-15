@@ -266,10 +266,8 @@ export async function authenticateCredentialsWithLockout(
     throw new UnauthorizedError(genericErrorMessage);
   }
 
-  const nowMs = Date.now();
-  const lockedUntilMs = user.locked_until ? Date.parse(user.locked_until) : 0;
-
-  if (lockedUntilMs > nowMs) {
+  // Strictly evaluated using SQL execution-time DB UTC clock (user.is_locked_now)
+  if (user.is_locked_now === 1) {
     await recordSecurityEvent(db, {
       eventType: 'LOGIN_ATTEMPT_DURING_LOCK',
       severity: 'medium',
