@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { createDbClient } from '../backend/db/client.ts';
 import {
   clearFailedLoginIfUnlocked,
+  completePasswordResetStepB,
   insertSession,
 } from '../backend/db/queries/auth.queries.ts';
 import {
@@ -19,6 +20,7 @@ import {
 import {
   hashPassword,
   hashPasswordVersioned,
+  hmacSha256Hex,
   sha256Hex,
 } from '../backend/lib/crypto.ts';
 import {
@@ -657,14 +659,12 @@ test(
       RATE_LIMIT_KEY_VERSION: 'k2',
     };
 
-    // During draining: bridge Workers enforce 503 and cutover is blocked
     await assert.rejects(
       () => processForgotPassword(makeCtx('/api/v1/auth/forgot-password', { email: 'dr@gmail.com', turnstileToken: 'ok' }, BASE_ENV, '198.51.100.99'), db, { verifyTurnstile: passTurnstile }),
       (err) => err.status === 503,
     );
     await assert.rejects(() => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 0 }), (err) => err.status === 409);
 
-    // Expired drain + active reset_lock or active in-flight or incompatible worker STILL blocks cutover
     sqlite.prepare(`UPDATE system_settings SET value_json = json_set(value_json, '$.drainUntil', '2020-01-01T00:00:00.000Z') WHERE key = 'auth_hmac_rotation_state_v1'`).run();
     const k1Secrets = validateHmacSecrets(BASE_ENV);
     const activeLock = await acquirePerUserResetLockOrThrow(db, k1Secrets, uReset.id);
@@ -673,10 +673,8 @@ test(
     await assert.rejects(() => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 1 }), (err) => err.status === 409);
     await assert.rejects(() => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 0, oldIncompatibleWorkersActive: true }), (err) => err.status === 503);
 
-    // Cutover allowed only when drain proof passes
     await activateHmacKeyCutover(db, { inFlightRequestsObserved: 0, oldIncompatibleWorkersActive: false, actorAdminId: uReset.id });
 
-    // k2 without previousSecret during cutover_active fails closed 503; k1 blocked 503; k2 with PREVIOUS enforces k1 IP block (429)
     const badK2Secrets = validateHmacSecrets({ ...newEnvK2, RATE_LIMIT_ROTATION_ACTIVE: 'false', RATE_LIMIT_HMAC_SECRET_PREVIOUS: undefined });
     await assert.rejects(() => enforceHmacRotationGate(db, badK2Secrets, newEnvK2), (err) => err.status === 503);
     await assert.rejects(
@@ -688,7 +686,6 @@ test(
       (err) => err.status === 429,
     );
 
-    // Finalize blocked before 60m elapsed, while old-key events > 0, or while pre-cutover rows exist
     await assert.rejects(() => verifySafeToFinalizeHmacRotation(db, { observedOldKeyActiveEvents: 0 }), (err) => err.status === 409);
     sqlite.prepare(`UPDATE system_settings SET value_json = json_set(value_json, '$.cutoverAt', '2020-01-01T00:00:00.000Z') WHERE key = 'auth_hmac_rotation_state_v1'`).run();
     sqlite.prepare(`UPDATE rate_limits SET window_started_at = '2019-12-31T23:59:00.000Z', blocked_until = '2099-01-01T00:00:00.000Z' WHERE identifier_type = 'ip'`).run();
@@ -700,7 +697,6 @@ test(
     await finalizeHmacRotationState(db, { observedOldKeyActiveEvents: 0 });
     assert.equal(sqlite.prepare(`SELECT key FROM system_settings WHERE key = 'auth_hmac_rotation_state_v1'`).get(), undefined);
 
-    // Complete step-B CAS & lock check smoke
     const rawC = 'c'.repeat(43);
     const hashC = await sha256Hex(rawC);
     sqlite.prepare(`INSERT INTO password_resets (id, user_id, token_hash, expires_at, claimed_by, claimed_until) VALUES ('pr-c', ?, ?, '2099-01-01T00:00:00.000Z', 'own1', '2099-01-01T00:00:00.000Z')`).run(uReset.id, hashC);
