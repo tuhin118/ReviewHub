@@ -42,9 +42,8 @@ export function getPepperSecretForVersion(
 ): string | null {
   const raw = version === 'p2' ? env.PASSWORD_PEPPER_V2 : env.PASSWORD_PEPPER;
   if (typeof raw !== 'string') return null;
-  const trimmed = raw;
-  if (trimmed.length < MIN_PEPPER_LENGTH) return null;
-  return trimmed;
+  if (raw.length < MIN_PEPPER_LENGTH) return null;
+  return raw;
 }
 
 export async function computePepperCanaryDigest(
@@ -157,6 +156,10 @@ export async function resolveActivePepperForWrite(
   return { version, secret };
 }
 
+/**
+ * Strictly requires a configured historical pepper even for legacy unversioned hashes.
+ * Unpeppered verification is never permitted.
+ */
 export async function verifyUserPasswordWithVersioning(
   db: D1Client,
   env: Env,
@@ -213,26 +216,26 @@ export async function verifyUserPasswordWithVersioning(
     return { valid: true, needsMigration: false, migratedHash: null };
   }
 
-  // Legacy unversioned format: pbkdf2_sha256$100000$...
-  const active = await resolveActivePepperForWrite(db, env, context);
-  const p1Secret = getPepperSecretForVersion(env, 'p1');
-  if (p1Secret && active.version !== 'p1') {
-    await validatePepperCanaryIfSeeded(db, 'p1', p1Secret, context);
+  // Legacy unversioned format (pbkdf2_sha256$100000$...): must verify with configured p1 historical pepper
+  const historicalPepper = getPepperSecretForVersion(env, 'p1');
+  if (!historicalPepper) {
+    await recordPepperConfigFailure(
+      db,
+      'legacy_pepper_missing:p1',
+      context.ipAddress,
+      context.endpoint,
+      context.userId,
+    );
+    throw new ServiceUnavailableError('Password security service is not configured');
   }
 
-  let valid = false;
-  if (p1Secret) {
-    valid = await verifyPassword(password, storedHash, p1Secret);
-  }
-
-  if (!valid && env.ALLOW_LEGACY_UNPEPPERED_LOGIN === 'true') {
-    valid = await verifyPassword(password, storedHash, undefined);
-  }
-
+  await validatePepperCanaryIfSeeded(db, 'p1', historicalPepper, context);
+  const valid = await verifyPassword(password, storedHash, historicalPepper);
   if (!valid) {
     return { valid: false, needsMigration: false, migratedHash: null };
   }
 
+  const active = await resolveActivePepperForWrite(db, env, context);
   const migratedHash = await hashPasswordVersioned(password, active.secret, active.version);
   return { valid: true, needsMigration: true, migratedHash };
 }
@@ -258,10 +261,10 @@ export async function seedInitialPepperCanaryOnce(
 
   const inserted = await db.queryFirst<{ key: string }>(
     `INSERT INTO system_settings (key, value_json, updated_by_admin_id, updated_at)
-     VALUES (?, ?, ?, ?)
+     VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
      ON CONFLICT(key) DO NOTHING
      RETURNING key`,
-    [PEPPER_CANARY_KEY, JSON.stringify(record), adminId, nowIso],
+    [PEPPER_CANARY_KEY, JSON.stringify(record), adminId],
   );
 
   return { seeded: inserted !== null };
