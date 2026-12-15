@@ -19,12 +19,13 @@ database_id = "a36d7ac5-80bb-4289-b6e6-fcda87d489c7"
 # Settings -> Environment variables -> Add variable -> Encrypt (for secrets)
 # Active Auth & Password Recovery Secrets:
 # - TURNSTILE_SECRET_KEY
-# - PASSWORD_PEPPER (v1 secret; retain for all p1 accounts)
+# - PASSWORD_PEPPER (v1 secret; retain for all p1/legacy accounts)
 # - PASSWORD_PEPPER_V2 (future rotation only)
 # - RATE_LIMIT_HMAC_SECRET (min 24 chars, separate from PASSWORD_PEPPER)
 # - RATE_LIMIT_HMAC_SECRET_PREVIOUS (only during 60m rotation window)
-# - RATE_LIMIT_ROTATION_ACTIVE ("true" during rotation window)
-# - AUTH_HMAC_ROTATION_DRAIN ("true" only during 60s secret cutover drain)
+# - RATE_LIMIT_ROTATION_ACTIVE ("true" during 60m rotation window)
+#   Note: HMAC rotation drain and key-version cutover are enforced in D1 system_settings
+#   (key: auth_hmac_rotation_state_v1) so both Old and New Workers enforce the drain gate.
 # - BREVO_API_KEY
 # - EMAIL_FROM (verified Brevo sender address)
 # - ADMIN_BOOTSTRAP_SECRET (temporary for initial bootstrap; delete after completion)
