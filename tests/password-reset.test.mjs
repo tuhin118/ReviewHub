@@ -5,7 +5,6 @@ import vm from 'node:vm';
 import { createDbClient } from '../backend/db/client.ts';
 import {
   clearFailedLoginIfUnlocked,
-  completePasswordResetStepB,
   insertSession,
 } from '../backend/db/queries/auth.queries.ts';
 import {
@@ -20,9 +19,7 @@ import {
 import {
   hashPassword,
   hashPasswordVersioned,
-  hmacSha256Hex,
   sha256Hex,
-  verifyPassword,
 } from '../backend/lib/crypto.ts';
 import {
   sendPasswordResetEmailViaBrevo,
@@ -36,6 +33,7 @@ import { seedInitialPepperCanaryOnce } from '../backend/lib/pepper.ts';
 import {
   acquirePerUserResetLockOrThrow,
   activateHmacKeyCutover,
+  enforceHmacRotationGate,
   finalizeHmacRotationState,
   startBridgeBackedHmacRotationDrain,
   SUPPORTED_HMAC_BRIDGE_VERSION,
@@ -194,14 +192,22 @@ function wrapSqliteAsD1(sqlite) {
           return sqlite.prepare(sql).get(...boundParams) ?? null;
         },
         async all() {
-          return { success: true, results: sqlite.prepare(sql).all(...boundParams), meta: { changes: 0 } };
+          return {
+            success: true,
+            results: sqlite.prepare(sql).all(...boundParams),
+            meta: { changes: 0 },
+          };
         },
         async run() {
           if (injectedErrorSubstring && sql.includes(injectedErrorSubstring)) {
             throw new Error('D1_EXEC_ERROR: simulated SQL failure');
           }
           const info = sqlite.prepare(sql).run(...boundParams);
-          return { success: true, results: [], meta: { changes: Number(info.changes ?? 0) } };
+          return {
+            success: true,
+            results: [],
+            meta: { changes: Number(info.changes ?? 0) },
+          };
         },
       };
       return stmtApi;
@@ -272,12 +278,16 @@ async function seedUser(sqlite, overrides = {}) {
   return { id, password, hash };
 }
 
-test('authLogic.ts has no unused data imports and validators + URL fragment scrubbing work cleanly', () => {
-  const authLogicSource = readFileSync(new URL('../src/lib/authLogic.ts', import.meta.url), 'utf8');
+test('authLogic.ts unused-import regression & reset fragment scrubbing', () => {
+  const authLogicSource = readFileSync(
+    new URL('../src/lib/authLogic.ts', import.meta.url),
+    'utf8',
+  );
   assert.equal(authLogicSource.includes('AuthForgotPasswordData'), false);
   assert.equal(authLogicSource.includes('AuthResetPasswordData'), false);
   assert.equal(authLogicSource.includes('@ts-ignore'), false);
   assert.equal(authLogicSource.includes('@ts-nocheck'), false);
+  assert.equal(/: any\b/.test(authLogicSource), false);
 
   assert.equal(
     validateForgotPasswordSubmission({
@@ -326,7 +336,7 @@ test('authLogic.ts has no unused data imports and validators + URL fragment scru
   }
 });
 
-test('public/sw.js bypasses /reset-password, /api/v1/*, preserves #token= flow & keeps static asset cache', async () => {
+test('public/sw.js bypasses /reset-password, auth routes, /api/v1/* & preserves static caching', async () => {
   const swSource = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
   const listeners = new Map();
   const cacheStats = { match: 0, open: 0, put: 0 };
@@ -401,20 +411,28 @@ test('public/sw.js bypasses /reset-password, /api/v1/*, preserves #token= flow &
     return respondedWith;
   };
 
-  // /reset-password (and subpaths + fragment) + /api/v1/* MUST bypass SW completely
-  assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/reset-password', 'navigate'), false);
-  assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/reset-password/', 'navigate'), false);
-  assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/reset-password/verify', 'navigate'), false);
-  assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/reset-password#token=abc123', 'navigate'), false);
-  assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/reset-password', 'cors'), false);
+  for (const bypassUrl of [
+    'https://reviewhub-8lg.pages.dev/reset-password',
+    'https://reviewhub-8lg.pages.dev/reset-password/',
+    'https://reviewhub-8lg.pages.dev/reset-password/verify',
+    'https://reviewhub-8lg.pages.dev/reset-password#token=abc123',
+    'https://reviewhub-8lg.pages.dev/forgot-password',
+    'https://reviewhub-8lg.pages.dev/login',
+    'https://reviewhub-8lg.pages.dev/register',
+  ]) {
+    assert.equal(await dispatchFetch(bypassUrl, 'navigate'), false);
+    assert.equal(await dispatchFetch(bypassUrl, 'cors'), false);
+  }
+
   assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/api/v1/auth/session', 'cors'), false);
   assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/api/v1/auth/reset-password', 'cors'), false);
   assert.deepEqual(cacheStats, { match: 0, open: 0, put: 0 });
 
-  // Normal static asset caching still works
   assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/assets/app.js', 'cors'), true);
   assert.equal(cacheStats.open, 1);
   assert.equal(cacheStats.put, 1);
+
+  assert.equal(await dispatchFetch('https://reviewhub-8lg.pages.dev/apps', 'navigate'), true);
 });
 
 test('Brevo error classification handles rejection, 429 burst, quota, 408, 5xx & timeout', async () => {
@@ -434,7 +452,7 @@ test('Brevo error classification handles rejection, 429 burst, quota, 408, 5xx &
 });
 
 test(
-  'Migration 0003 idempotently backfills security_events retention_until and preserves non-NULL values',
+  'Migration 0003 idempotent backfill & DB-time security_events retention',
   { skip: DatabaseSync === null },
   async () => {
     const sqlite = createBaseSchemaSqlite();
@@ -484,7 +502,7 @@ test(
 );
 
 test(
-  'SQLite/D1 security corrections: pepper policy, DB lockout, CAS race, reset & staged HMAC rotation safety',
+  'SQLite/D1 full security suite: env fail-closed, pepper, DB lockout, CAS race, reset, HMAC Bridge lifecycle',
   { skip: DatabaseSync === null },
   async () => {
     const sqlite = createBaseSchemaSqlite();
@@ -492,34 +510,29 @@ test(
     const { db, setInjectedSqlError } = wrapSqliteAsD1(sqlite);
     const passTurnstile = async () => {};
 
-    // 1. Unpeppered fallback rejected; legacy with historical pepper accepted; p1->p2 compatible
-    const uUnpeppered = await seedUser(sqlite, { email: 'unpeppered@gmail.com', legacy: true, pepper: null });
+    // 1. Environment config fail-closed validation
+    assert.throws(
+      () => validateHmacSecrets({ ...BASE_ENV, HMAC_ROTATION_BRIDGE_VERSION: undefined }),
+      (err) => err.status === 503,
+    );
+    assert.throws(
+      () => validateHmacSecrets({ ...BASE_ENV, HMAC_ROTATION_BRIDGE_VERSION: 'legacy_v0' }),
+      (err) => err.status === 503,
+    );
+    assert.throws(
+      () => validateHmacSecrets({ ...BASE_ENV, RATE_LIMIT_KEY_VERSION: 'bad key!' }),
+      (err) => err.status === 503,
+    );
+
+    // 2. Unpeppered fallback rejected; historical pepper accepted; p1->p2; Canary 503
+    const uUnpeppered = await seedUser(sqlite, { email: 'unpep@gmail.com', legacy: true, pepper: null });
     await assert.rejects(
-      () =>
-        authenticateCredentialsWithLockout(
-          db,
-          BASE_ENV,
-          'unpeppered@gmail.com',
-          uUnpeppered.password,
-          '203.0.113.10',
-          '/api/v1/auth/login',
-        ),
+      () => authenticateCredentialsWithLockout(db, BASE_ENV, 'unpep@gmail.com', uUnpeppered.password, '203.0.113.10', '/api/v1/auth/login'),
       (err) => err.status === 401,
     );
 
-    const uLeg = await seedUser(sqlite, {
-      email: 'leg@gmail.com',
-      legacy: true,
-      pepper: BASE_ENV.PASSWORD_PEPPER,
-    });
-    const legAuth = await authenticateCredentialsWithLockout(
-      db,
-      BASE_ENV,
-      'leg@gmail.com',
-      uLeg.password,
-      '203.0.113.10',
-      '/api/v1/auth/login',
-    );
+    const uLeg = await seedUser(sqlite, { email: 'leg@gmail.com', legacy: true, pepper: BASE_ENV.PASSWORD_PEPPER });
+    const legAuth = await authenticateCredentialsWithLockout(db, BASE_ENV, 'leg@gmail.com', uLeg.password, '203.0.113.10', '/api/v1/auth/login');
     assert.ok(legAuth.verifiedPasswordHash.startsWith('pbkdf2_sha256_p1$'));
 
     const p2Auth = await authenticateCredentialsWithLockout(
@@ -532,7 +545,6 @@ test(
     );
     assert.ok(p2Auth.verifiedPasswordHash.startsWith('pbkdf2_sha256_p2$'));
 
-    // Missing pepper & Canary mismatch fail closed 503 with 0 failed_login_attempts increment
     await seedInitialPepperCanaryOnce(db, uLeg.id, BASE_ENV.PASSWORD_PEPPER);
     await assert.rejects(
       () =>
@@ -548,12 +560,8 @@ test(
     );
     assert.equal(sqlite.prepare(`SELECT failed_login_attempts FROM users WHERE id = ?`).get(uLeg.id).failed_login_attempts, 0);
 
-    // 2. DB-time login lockout & CAS race preventing session insertion
-    const uLocked = await seedUser(sqlite, {
-      email: 'locked@gmail.com',
-      failed_login_attempts: 5,
-      locked_until: '2099-01-01T00:00:00.000Z',
-    });
+    // 3. DB-time lockout & CAS race preventing session insertion
+    const uLocked = await seedUser(sqlite, { email: 'locked@gmail.com', failed_login_attempts: 5, locked_until: '2099-01-01T00:00:00.000Z' });
     await assert.rejects(
       () => authenticateCredentialsWithLockout(db, BASE_ENV, 'locked@gmail.com', uLocked.password, '203.0.113.10', '/api/v1/auth/login'),
       (err) => err.status === 401,
@@ -576,7 +584,7 @@ test(
       false,
     );
 
-    // 3. Reset + Session revocation + SQL rollback
+    // 4. Reset + Session revocation + SQL error rollback
     const uReset = await seedUser(sqlite, { email: 'reset@gmail.com' });
     sqlite.prepare(`INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ('s1', ?, 'th1', '2099-01-01T00:00:00.000Z')`).run(uReset.id);
     let tok = null;
@@ -603,8 +611,7 @@ test(
     setInjectedSqlError(null);
     assert.equal(sqlite.prepare(`SELECT used_at FROM password_resets WHERE id = 'pr-rb'`).get().used_at, null);
 
-    // 4. Bridge Verification + Drain Completion Proof + Overlap + Old-Key Reference Check before Finalize
-    // Cannot start rotation if old incompatible Workers are still serving or bridge unverified
+    // 5. HMAC Bridge Lifecycle: Incompatible Old Worker -> Drain -> Cutover Proof -> Overlap -> Finalize
     assert.throws(
       () =>
         verifyBridgeDeploymentReady({
@@ -624,7 +631,6 @@ test(
       (err) => err.status === 503,
     );
 
-    // Seed an active k1 IP block (5 requests) before drain
     const ipOverlap = '198.51.100.88';
     for (let i = 0; i < 5; i += 1) {
       await processForgotPassword(
@@ -634,7 +640,6 @@ test(
       );
     }
 
-    // Start Drain with verified bridge
     await startBridgeBackedHmacRotationDrain(db, BASE_ENV, {
       targetKeyVersion: 'k2',
       currentKeyVersion: 'k1',
@@ -652,38 +657,28 @@ test(
       RATE_LIMIT_KEY_VERSION: 'k2',
     };
 
-    // Bridge Workers enforce 503 during drain; key cutover NOT allowed while drainUntil > now
+    // During draining: bridge Workers enforce 503 and cutover is blocked
     await assert.rejects(
       () => processForgotPassword(makeCtx('/api/v1/auth/forgot-password', { email: 'dr@gmail.com', turnstileToken: 'ok' }, BASE_ENV, '198.51.100.99'), db, { verifyTurnstile: passTurnstile }),
       (err) => err.status === 503,
     );
-    await assert.rejects(
-      () => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 0 }),
-      (err) => err.status === 409,
-    );
+    await assert.rejects(() => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 0 }), (err) => err.status === 409);
 
-    // Backdate drainUntil to past, but keep an active reset_lock -> cutover STILL blocked!
-    sqlite
-      .prepare(`UPDATE system_settings SET value_json = json_set(value_json, '$.drainUntil', '2020-01-01T00:00:00.000Z') WHERE key = 'auth_hmac_rotation_state_v1'`)
-      .run();
+    // Expired drain + active reset_lock or active in-flight or incompatible worker STILL blocks cutover
+    sqlite.prepare(`UPDATE system_settings SET value_json = json_set(value_json, '$.drainUntil', '2020-01-01T00:00:00.000Z') WHERE key = 'auth_hmac_rotation_state_v1'`).run();
     const k1Secrets = validateHmacSecrets(BASE_ENV);
     const activeLock = await acquirePerUserResetLockOrThrow(db, k1Secrets, uReset.id);
-    await assert.rejects(
-      () => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 0 }),
-      (err) => err.status === 409,
-    );
+    await assert.rejects(() => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 0 }), (err) => err.status === 409);
     await releasePerUserResetLockIfOwner(db, activeLock.lockKeyUsed, activeLock.lockOwnerId);
+    await assert.rejects(() => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 1 }), (err) => err.status === 409);
+    await assert.rejects(() => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 0, oldIncompatibleWorkersActive: true }), (err) => err.status === 503);
 
-    // Active in-flight requests also block cutover
-    await assert.rejects(
-      () => verifyDrainCompletedForCutover(db, { inFlightRequestsObserved: 1 }),
-      (err) => err.status === 409,
-    );
+    // Cutover allowed only when drain proof passes
+    await activateHmacKeyCutover(db, { inFlightRequestsObserved: 0, oldIncompatibleWorkersActive: false, actorAdminId: uReset.id });
 
-    // Once drainUntil <= now, activeResetLocks === 0, inFlight === 0 -> Cutover succeeds!
-    await activateHmacKeyCutover(db, { inFlightRequestsObserved: 0, actorAdminId: uReset.id });
-
-    // k1 Worker blocked 503; k2 Worker enforces k1 IP block (429)
+    // k2 without previousSecret during cutover_active fails closed 503; k1 blocked 503; k2 with PREVIOUS enforces k1 IP block (429)
+    const badK2Secrets = validateHmacSecrets({ ...newEnvK2, RATE_LIMIT_ROTATION_ACTIVE: 'false', RATE_LIMIT_HMAC_SECRET_PREVIOUS: undefined });
+    await assert.rejects(() => enforceHmacRotationGate(db, badK2Secrets, newEnvK2), (err) => err.status === 503);
     await assert.rejects(
       () => processForgotPassword(makeCtx('/api/v1/auth/forgot-password', { email: 'oldk1@gmail.com', turnstileToken: 'ok' }, BASE_ENV, '198.51.100.99'), db, { verifyTurnstile: passTurnstile }),
       (err) => err.status === 503,
@@ -693,30 +688,35 @@ test(
       (err) => err.status === 429,
     );
 
-    // Finalize blocked before 60m elapsed AND while active pre-cutover rows or old-key events exist
-    await assert.rejects(
-      () => verifySafeToFinalizeHmacRotation(db, { observedOldKeyActiveEvents: 0 }),
-      (err) => err.status === 409,
-    );
+    // Finalize blocked before 60m elapsed, while old-key events > 0, or while pre-cutover rows exist
+    await assert.rejects(() => verifySafeToFinalizeHmacRotation(db, { observedOldKeyActiveEvents: 0 }), (err) => err.status === 409);
+    sqlite.prepare(`UPDATE system_settings SET value_json = json_set(value_json, '$.cutoverAt', '2020-01-01T00:00:00.000Z') WHERE key = 'auth_hmac_rotation_state_v1'`).run();
+    sqlite.prepare(`UPDATE rate_limits SET window_started_at = '2019-12-31T23:59:00.000Z', blocked_until = '2099-01-01T00:00:00.000Z' WHERE identifier_type = 'ip'`).run();
+    await assert.rejects(() => verifySafeToFinalizeHmacRotation(db, { observedOldKeyActiveEvents: 0 }), (err) => err.status === 409);
+    await assert.rejects(() => verifySafeToFinalizeHmacRotation(db, { observedOldKeyActiveEvents: 2 }), (err) => err.status === 409);
 
-    // Simulate > 60m elapsed, but active pre-cutover row still exists -> still blocked!
-    sqlite
-      .prepare(`UPDATE system_settings SET value_json = json_set(value_json, '$.cutoverAt', '2020-01-01T00:00:00.000Z') WHERE key = 'auth_hmac_rotation_state_v1'`)
-      .run();
-    sqlite
-      .prepare(`UPDATE rate_limits SET window_started_at = '2019-12-31T23:59:00.000Z', blocked_until = '2099-01-01T00:00:00.000Z' WHERE identifier_type = 'ip'`)
-      .run();
-    await assert.rejects(
-      () => verifySafeToFinalizeHmacRotation(db, { observedOldKeyActiveEvents: 0 }),
-      (err) => err.status === 409,
-    );
-
-    // Clean expired pre-cutover rows & confirm 0 old-key events -> Finalize succeeds!
-    sqlite
-      .prepare(`UPDATE rate_limits SET window_started_at = '2020-01-01T00:00:00.000Z', blocked_until = '2020-01-01T00:15:00.000Z' WHERE identifier_type = 'ip'`)
-      .run();
+    sqlite.prepare(`UPDATE rate_limits SET window_started_at = '2020-01-01T00:00:00.000Z', blocked_until = '2020-01-01T00:15:00.000Z' WHERE identifier_type = 'ip'`).run();
     await cleanupExpiredRateLimitsBounded(db);
     await finalizeHmacRotationState(db, { observedOldKeyActiveEvents: 0 });
     assert.equal(sqlite.prepare(`SELECT key FROM system_settings WHERE key = 'auth_hmac_rotation_state_v1'`).get(), undefined);
+
+    // Complete step-B CAS & lock check smoke
+    const rawC = 'c'.repeat(43);
+    const hashC = await sha256Hex(rawC);
+    sqlite.prepare(`INSERT INTO password_resets (id, user_id, token_hash, expires_at, claimed_by, claimed_until) VALUES ('pr-c', ?, ?, '2099-01-01T00:00:00.000Z', 'own1', '2099-01-01T00:00:00.000Z')`).run(uReset.id, hashC);
+    const lKey = await hmacSha256Hex(newEnvK2.RATE_LIMIT_HMAC_SECRET, `rl:v1:password_reset:user_lock:${uReset.id}`);
+    sqlite.prepare(`INSERT INTO rate_limits (id, identifier_hash, identifier_type, window_started_at, request_count, blocked_until) VALUES ('own1', ?, 'reset_lock', '2026-01-01T00:00:00.000Z', 1, '2099-01-01T00:00:00.000Z')`).run(lKey);
+    const stepBRes = await completePasswordResetStepB(db, {
+      tokenId: 'pr-c',
+      userId: uReset.id,
+      tokenHash: hashC,
+      lockKeyUsed: lKey,
+      lockOwnerId: 'own1',
+      expectedPasswordHash: 'wrong_cas',
+      expectedUpdatedAt: '2020-01-01T00:00:00.000Z',
+      newPasswordHash: 'pbkdf2_sha256_p1$100000$x$y',
+    });
+    assert.equal(stepBRes.consumed, true);
+    assert.equal(stepBRes.updatedUser, false);
   },
 );
