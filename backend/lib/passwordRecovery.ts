@@ -198,9 +198,9 @@ export async function processForgotPassword(
 
   const email = normalizeEmail(body.email);
 
-  // Fail-closed config & D1-backed rotation gate checks BEFORE user lookup (uniform 503)
+  // Fail-closed config & D1-backed rotation bridge checks BEFORE user lookup (uniform 503)
   const hmacSecrets = validateHmacSecrets(ctx.env);
-  await enforceHmacRotationGate(db, hmacSecrets);
+  await enforceHmacRotationGate(db, hmacSecrets, ctx.env);
   const emailConfig = validateEmailServiceConfig(ctx.env);
   await resolveActivePepperForWrite(db, ctx.env, {
     ipAddress: ip,
@@ -341,7 +341,7 @@ export async function processResetPassword(
 
   const newPassword = validatePasswordInput(body.password);
   const hmacSecrets = validateHmacSecrets(ctx.env);
-  await enforceHmacRotationGate(db, hmacSecrets);
+  await enforceHmacRotationGate(db, hmacSecrets, ctx.env);
   const activePepper = await resolveActivePepperForWrite(db, ctx.env, {
     ipAddress: ip,
     endpoint: ctx.url.pathname,
