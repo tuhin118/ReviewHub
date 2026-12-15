@@ -3,8 +3,6 @@ import type { D1Client } from '../client.ts';
 
 export type SecuritySeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 const TIER_180_DAY_EVENTS = new Set([
   'ACCOUNT_LOCKED_15M',
   'PEPPER_CONFIG_FAILURE',
@@ -54,21 +52,22 @@ const TIER_30_DAY_EVENTS = new Set([
 export function getSecurityEventRetentionDays(
   eventType: string,
   severity: SecuritySeverity,
-): number {
+): 180 | 90 | 30 {
+  if (severity === 'high' || severity === 'critical') return 180;
   if (TIER_180_DAY_EVENTS.has(eventType)) return 180;
   if (TIER_90_DAY_EVENTS.has(eventType)) return 90;
   if (TIER_30_DAY_EVENTS.has(eventType)) return 30;
-  if (severity === 'high' || severity === 'critical') return 180;
   return 90;
 }
 
-export function computeSecurityEventRetentionUntil(
+export function getSecurityEventRetentionModifier(
   eventType: string,
   severity: SecuritySeverity,
-  nowMs = Date.now(),
-): string {
+): '+180 days' | '+90 days' | '+30 days' {
   const days = getSecurityEventRetentionDays(eventType, severity);
-  return new Date(nowMs + days * DAY_MS).toISOString();
+  if (days === 180) return '+180 days';
+  if (days === 30) return '+30 days';
+  return '+90 days';
 }
 
 export async function recordSecurityEvent(
@@ -83,11 +82,29 @@ export async function recordSecurityEvent(
   },
 ): Promise<void> {
   const severity = input.severity ?? 'info';
-  const retentionUntil = computeSecurityEventRetentionUntil(input.eventType, severity);
+  const retentionModifier = getSecurityEventRetentionModifier(input.eventType, severity);
 
   await db.execute(
-    `INSERT INTO security_events (id, event_type, severity, user_id, ip_address, endpoint, details_json, retention_until)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO security_events (
+       id,
+       event_type,
+       severity,
+       user_id,
+       ip_address,
+       endpoint,
+       details_json,
+       retention_until
+     )
+     VALUES (
+       ?,
+       ?,
+       ?,
+       ?,
+       ?,
+       ?,
+       ?,
+       strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)
+     )`,
     [
       crypto.randomUUID(),
       input.eventType,
@@ -96,7 +113,7 @@ export async function recordSecurityEvent(
       input.ipAddress ?? null,
       input.endpoint ?? null,
       safeRedactedJson(input.details ?? {}),
-      retentionUntil,
+      retentionModifier,
     ],
   );
 }
