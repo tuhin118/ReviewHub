@@ -11,6 +11,7 @@ export interface Env {
   RATE_LIMIT_HMAC_SECRET_PREVIOUS?: string;
   RATE_LIMIT_ROTATION_ACTIVE?: string;
   RATE_LIMIT_KEY_VERSION?: string;
+  HMAC_ROTATION_BRIDGE_VERSION?: string;
   BREVO_API_KEY?: string;
   EMAIL_FROM?: string;
   EMAIL_FROM_NAME?: string;
