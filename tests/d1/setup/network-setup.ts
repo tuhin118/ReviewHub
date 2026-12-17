@@ -28,11 +28,10 @@ export function clearInterceptedUnmatchedRequests(): void {
   interceptedUnmatchedRequests.length = 0;
 }
 
-networkSetupExecuted = true;
-
 beforeAll(() => {
   network.enable();
   network.use(defaultFailClosedHandler);
+  networkSetupExecuted = true;
 });
 
 afterEach(() => {
@@ -42,4 +41,5 @@ afterEach(() => {
 
 afterAll(() => {
   network.disable();
+  networkSetupExecuted = false;
 });
