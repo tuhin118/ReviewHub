@@ -1,3 +1,4 @@
+
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,15 +18,32 @@ test('Phase 1 Static: CI workflow uses Node 24, checkout@v4, setup-node@v4, appr
   assert.match(workflow, /uses:\s*actions\/setup-node@v4/);
   assert.match(workflow, /node-version:\s*['"]?24['"]?/);
 
-  const installIdx = workflow.indexOf('npm install');
+  // Accept either npm ci (lockfile-based install) or npm install.
+  const installMatch = workflow.match(
+    /^\s*run:\s*npm\s+(?:ci|install)\s*$/m,
+  );
+  const installIdx = installMatch ? installMatch.index : -1;
+
   const typecheckIdx = workflow.indexOf('npm run typecheck');
   const testIdx = workflow.indexOf('npm run test:unit');
   const buildIdx = workflow.indexOf('npm run build');
 
-  assert.ok(installIdx !== -1, 'npm install step must exist');
-  assert.ok(typecheckIdx > installIdx, 'npm run typecheck must follow npm install');
-  assert.ok(testIdx > typecheckIdx, 'npm run test:unit must follow npm run typecheck');
-  assert.ok(buildIdx > testIdx, 'npm run build must follow npm run test:unit');
+  assert.ok(
+    installIdx !== -1,
+    'npm ci or npm install dependency installation step must exist',
+  );
+  assert.ok(
+    typecheckIdx > installIdx,
+    'npm run typecheck must follow dependency installation',
+  );
+  assert.ok(
+    testIdx > typecheckIdx,
+    'npm run test:unit must follow npm run typecheck',
+  );
+  assert.ok(
+    buildIdx > testIdx,
+    'npm run build must follow npm run test:unit',
+  );
 
   assert.doesNotMatch(workflow, /wrangler\s+pages\s+deploy/i);
   assert.doesNotMatch(workflow, /wrangler\s+deploy/i);
